@@ -237,8 +237,8 @@ function runGame() {
     else if (key === 'ArrowUp') ui.cursor = Math.max(0, ui.cursor - PLOT.cols);
     else if (key === 'ArrowDown') ui.cursor = Math.min(PLOT.slots - 1, ui.cursor + PLOT.cols);
     else if (key === 'Enter') selectSlot(ui.cursor);
-    else if (key >= '1' && key <= '7') {
-      const type = BUILDING_IDS[Number(key) - 1];
+    else if ((key >= '1' && key <= '9') || key === '0') {
+      const type = BUILDING_IDS[key === '0' ? 9 : Number(key) - 1];
       const target = ui.selected >= 0 ? ui.selected : ui.cursor;
       if (!state.slots[target] && build(state, target, type)) {
         selectSlot(target);

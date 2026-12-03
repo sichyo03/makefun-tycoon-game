@@ -11,11 +11,11 @@ import {
 
 /** Build the showcase market: every building type, staffed and stocked. */
 function buildShowcase(state) {
-  state.money += 2400; // staged scene: a market a few good days in
+  state.money += 2600; // staged scene: a market a few good days in
   const plan = [
     [0, 'snack'], [1, 'noodle'], [2, 'drink'], [3, 'dessert'], [4, 'lantern'],
-    [5, 'seating'], [6, 'snack'], [7, 'noodle'], [8, 'drink'], [9, 'shed'],
-    [11, 'dessert'], [13, 'seating'],
+    [5, 'seating'], [6, 'grill'], [7, 'drink'], [8, 'coffee'], [9, 'shed'],
+    [11, 'dessert'], [12, 'fruit'], [13, 'seating'],
   ];
   for (const [index, type] of plan) build(state, index, type);
   // A market a few good days in has spent on itself: the noodle kitchen is
@@ -70,7 +70,7 @@ export function stageShot(name, world) {
   const { state } = world;
   buildShowcase(state);
   if (name === 'plot') {
-    // Day 3 is a critic night, staged in the rain: the build menu (all 7 types
+    // Day 3 is a critic night, staged in the rain: the build menu (all 10 types
     // with costs) beside a live lane with the reviewer in it, coins landing and
     // rain streaking over the stalls.
     runDay(world);
@@ -78,6 +78,10 @@ export function stageShot(name, world) {
     runDay(world);
     nextDay(state, world.rng);
     state.weather = 'rain'; // staged sky, like the staged starting cash
+    // Staged rival, like the staged sky: the cart undercuts the trend dish by
+    // $2 so the frame shows the pressure (and any defectors) beside the critic.
+    const trendPrices = state.slots.filter((s) => s && s.type === state.trend).map((s) => s.price);
+    state.rival = { type: state.trend, price: Math.max(1, Math.min(...trendPrices) - 2) };
     runToCritic(world);
     return { screen: SCREEN_PLAY, ui: { selected: 10, panel: 'build', cursor: 10, message: '', speed: 1 } };
   }

@@ -1,17 +1,25 @@
 // The guests of Senja Market: they arrive at the gate in four kinds (regulars,
 // families, tourists, students — each with its own patience, purse and appetite),
-// pick a stall by taste, price and queue length, wait their turn, pay (a coin pops
-// over the counter), and leave happy or not. Their happiness feeds the market's
-// reputation, which feeds tomorrow's crowd — the loop the whole game turns on. On
-// critic nights one guest is the reviewer: served like anyone else, then their
-// stars land on the market.
+// pick a stall by taste, price, queue length and neighbour synergy pairs (a
+// paired stall pulls guests in and may fairly charge more), wait their turn, pay
+// (a coin pops over the counter — a happy guest adds a tip on top, shown on the
+// same floater), and leave happy or not. Their happiness feeds the market's
+// reputation, which feeds tomorrow's crowd — the loop the whole game turns on.
+// On critic nights one guest is the reviewer: served like anyone else (but
+// never tipping), then their stars land on the market. A guest hungry for the
+// rival cart's dish may defect to its undercut instead of queueing — priced
+// into the avoidable-loss audit, so a fairer price wins them back.
 import {
   BASE_PATIENCE, BUILDINGS, GUEST_KIND_IDS, GUEST_KINDS, HAWKER_PULL,
   HOST_HAPPINESS_BONUS, HOST_PATIENCE_BONUS, LEVEL_SPEED, RAIN_PATIENCE_FACTOR,
   RAIN_SEATING_BONUS, SEATING_PATIENCE_BONUS, STAFF_HELP_SPEED, STAFF_SPEED,
+  SYNERGY_PULL, TREND_TYPES,
 } from './config.js';
-import { criticStars, seatingBeside, willingnessFor } from './economy.js';
-import { GATE, QUEUE_MAX, counterSpot, queueSpot } from './layout.js';
+import {
+  criticStars, rivalDefectChance, rivalLossValue, seatingBeside, synergyPairsAt,
+  tipFor, willingnessFor,
+} from './economy.js';
+import { GATE, QUEUE_MAX, RIVAL_SPOT, counterSpot, queueSpot } from './layout.js';
 
 const WALK_SPEED = 95;
 
@@ -38,7 +46,7 @@ export function makeCustomer(state, rng) {
   const kind = pickGuestKind(rng);
   const taste = kind === 'tourist' && rng.chance(0.5)
     ? state.trend
-    : rng.pick(['snack', 'noodle', 'drink', 'dessert']);
+    : rng.pick(TREND_TYPES);
   return {
     x: GATE.x + rng.range(-30, 30),
     y: GATE.y,
@@ -101,9 +109,10 @@ export function patienceFor(state, index, guest) {
 
 /**
  * Score every selling building for this guest and pick the best: taste and the
- * day's trend pull (tourists chase the trend hardest), a fair price for this
- * guest's kind pulls (students weigh price double), a long queue pushes away.
- * Returns a slot index or -1 when nothing is worth queueing for.
+ * day's trend pull (tourists chase the trend hardest), a neighbour synergy pair
+ * pulls, a fair price for this guest's kind pulls (students weigh price
+ * double), a long queue pushes away. Returns a slot index or -1 when nothing
+ * is worth queueing for.
  */
 export function chooseStall(state, guest) {
   let best = -1;
@@ -116,7 +125,8 @@ export function chooseStall(state, guest) {
     if (b.type === guest.taste) score += 0.5;
     if (state.trend === b.type) score += guest.kind === 'tourist' ? 0.55 : 0.35;
     if (b.staffRole === 'hawker') score += HAWKER_PULL;
-    const fair = willingnessFor(state, b, guest);
+    score += synergyPairsAt(state, i).length * SYNERGY_PULL;
+    const fair = willingnessFor(state, b, guest, i);
     const pricePull = Math.max(-0.6, Math.min(0.4, (fair - b.price) / Math.max(1, fair)));
     score += guest.kind === 'student' ? pricePull * 2 : pricePull;
     score -= b.queue.length * 0.12;
@@ -161,6 +171,21 @@ function giveUp(state, guest) {
 }
 
 /**
+ * A guest defects to the rival cart's cheaper dish: counted at your stall's
+ * price in the avoidable-loss audit (a fairer price recovers them), a small
+ * reputation dent — they were fed, just not by you — and a floater at the
+ * rival's pitch so the loss is seen where it happens.
+ */
+function defectToRival(state, guest) {
+  guest.mode = 'rival';
+  guest.target = -1;
+  state.today.rivalLost = (state.today.rivalLost ?? 0) + 1;
+  state.today.rivalLostValue = (state.today.rivalLostValue ?? 0) + rivalLossValue(state);
+  nudgeReputation(state, 0.3);
+  state.floaters.push({ x: RIVAL_SPOT.x, y: RIVAL_SPOT.y - 34, text: 'to rival', t: 0, vip: false });
+}
+
+/**
  * Advance every guest one step: choosing, walking, queueing, being served, leaving.
  * Completed sales land in state.money and state.today, and a coin floater pops.
  */
@@ -177,27 +202,38 @@ export function stepCustomers(state, rng, dt) {
         const units = guest.vip ? 2 : (GUEST_KINDS[guest.kind]?.units ?? 1);
         const paid = b.price * units;
         b.stock -= units;
-        state.money += paid;
-        state.today.revenue += paid;
-        state.today.served += 1;
-        if (state.today.kinds && state.today.kinds[guest.kind] !== undefined) {
-          state.today.kinds[guest.kind] += 1;
-        }
-        b.todayRevenue += paid;
-        b.todayServed += 1;
-        b.lifeRevenue += paid;
-        b.lifeServed += 1;
         let happiness = 0.6;
-        const fair = willingnessFor(state, b, guest);
+        const fair = willingnessFor(state, b, guest, i);
         if (b.price <= fair) happiness += 0.2;
         else if (b.price > fair * 1.3) happiness -= 0.3;
         happiness -= Math.min(0.3, guest.waited * 0.012);
         if (seatingBeside(state, i)) happiness += 0.1;
         if (b.staffRole === 'host') happiness += HOST_HAPPINESS_BONUS;
         happiness += 0.05 * (b.level - 1);
-        nudgeReputation(state, Math.max(0, Math.min(1, happiness)));
+        happiness = Math.max(0, Math.min(1, happiness));
+        // A happy guest tips on top of the bill (the critic never does): fair
+        // prices, short waits, seating, a Host and levels pay in cash tonight.
+        const tip = guest.critic ? 0 : tipFor(paid, happiness);
+        state.money += paid + tip;
+        state.today.revenue += paid;
+        state.today.tips = (state.today.tips ?? 0) + tip;
+        state.today.served += 1;
+        if (state.today.kinds && state.today.kinds[guest.kind] !== undefined) {
+          state.today.kinds[guest.kind] += 1;
+        }
+        b.todayRevenue += paid;
+        b.todayTips = (b.todayTips ?? 0) + tip;
+        b.todayServed += 1;
+        b.lifeRevenue += paid;
+        b.lifeTips = (b.lifeTips ?? 0) + tip;
+        b.lifeServed += 1;
+        nudgeReputation(state, happiness);
         const c = counterSpot(i);
-        state.floaters.push({ x: c.x, y: c.y - 26, text: `+$${paid}`, t: 0, vip: guest.vip });
+        state.floaters.push({
+          x: c.x, y: c.y - 26,
+          text: tip > 0 ? `+$${paid} +$${tip} tip` : `+$${paid}`,
+          t: 0, vip: guest.vip,
+        });
         if (guest.critic) {
           const stars = criticStars(state, b, guest.waited, i);
           state.critic.stars = stars;
@@ -216,7 +252,7 @@ export function stepCustomers(state, rng, dt) {
     } else if (b.queue.length > 0 && b.stock > 0) {
       const guest = b.queue.shift();
       // A guest priced far above their willingness may refuse at the counter.
-      if (b.price > willingnessFor(state, b, guest) * 1.5 && rng.chance(0.5)) {
+      if (b.price > willingnessFor(state, b, guest, i) * 1.5 && rng.chance(0.5)) {
         giveUp(state, guest);
       } else {
         b.serving = guest;
@@ -229,14 +265,21 @@ export function stepCustomers(state, rng, dt) {
   for (const guest of state.customers) {
     guest.bob += dt * 6;
     if (guest.mode === 'choose') {
-      const target = chooseStall(state, guest);
-      if (target === -1) {
-        guest.mode = 'leave';
+      const defect = rivalDefectChance(state, guest);
+      if (defect > 0 && rng.chance(defect)) {
+        defectToRival(state, guest);
       } else {
-        guest.target = target;
-        guest.mode = 'walk';
-        guest.patience = patienceFor(state, target, guest) * (guest.critic ? 1.6 : 1);
+        const target = chooseStall(state, guest);
+        if (target === -1) {
+          guest.mode = 'leave';
+        } else {
+          guest.target = target;
+          guest.mode = 'walk';
+          guest.patience = patienceFor(state, target, guest) * (guest.critic ? 1.6 : 1);
+        }
       }
+    } else if (guest.mode === 'rival') {
+      if (walkToward(guest, RIVAL_SPOT, dt)) guest.mode = 'leave';
     } else if (guest.mode === 'walk') {
       const b = state.slots[guest.target];
       if (!b || b.queue.length >= QUEUE_MAX) {

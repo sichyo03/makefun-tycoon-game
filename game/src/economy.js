@@ -1,18 +1,24 @@
 // The money side of the market: what a guest will pay (a Hawker's stall commands
 // more, iced drinks cost dear on a heatwave night, each of the four guest kinds
-// carries its own purse, and the Festival finish spends freely), how attractive
-// the lane is (lanterns, reputation, event, critic, weather and season
-// together), how the night critic scores a stall, what tomorrow's forecast
-// crowd looks like, the per-stall P&L audit (best stall, avoidable loss), the
-// three staff roles' wages, and the day-end settlement that turns a day of
-// trading into the profit screen. Pure functions over the world state — no DOM.
+// carries its own purse, the Festival finish spends freely, and a stall in a
+// neighbour synergy pair commands 10% more per pair), what a happy guest tips
+// on top of the bill, which synergy pairs stand on the plot tonight, how
+// attractive the lane is (lanterns, reputation, event, critic, weather and
+// season together), how the night critic scores a stall, when a guest defects
+// to the rival cart's undercut and what that defection costs, what tomorrow's
+// forecast crowd looks like, the per-stall P&L audit (best stall, avoidable
+// loss), the three staff roles' wages, the day-end star rating, and the
+// day-end settlement that turns a day of trading into the profit screen. Pure
+// functions over the world state — no DOM.
 import {
   BUILDINGS, CRITIC_EVERY, CRITIC_FOOTFALL, DAILY_RENT, EVENTS, FORECAST_BUSY_MIN,
   FORECAST_PACKED_MIN, FORECAST_QUIET_MAX, GOAL_DAY, GOAL_NET_WORTH,
   GUEST_KIND_IDS, GUEST_KINDS, HAWKER_WILLINGNESS, HEAT_DRINK_MULTIPLIER,
-  MAX_LEVEL, SEASONS, SPOILAGE_RATE, SPOILAGE_WITH_SHED, STAFF_ROLES, STAFF_WAGE,
-  TREND_MULTIPLIER, WEATHERS, WIND_LANTERN_FACTOR, daysLeftInSeason,
-  seasonDay, seasonForDay,
+  MAX_LEVEL, PLOT, RIVAL_DEFECT_CAP, RIVAL_DEFECT_MAX, RIVAL_DEFECT_SLOPE,
+  RIVAL_STUDENT_BONUS, SEASONS, SPOILAGE_RATE, SPOILAGE_WITH_SHED, STAFF_ROLES,
+  STAFF_WAGE, SYNERGIES, SYNERGY_WILLINGNESS, TIP_HAPPY, TIP_JOYFUL,
+  TIP_JOYFUL_RATE, TIP_RATE, TREND_MULTIPLIER, WEATHERS,
+  WIND_LANTERN_FACTOR, daysLeftInSeason, seasonDay, seasonForDay,
 } from './config.js';
 
 /** Tonight's season spec, from the day counter. */
@@ -32,17 +38,75 @@ export function countSupport(state, type) {
   return n;
 }
 
-/** True when a Seating Terrace stands in a slot orthogonally beside `index`. */
-export function seatingBeside(state, index) {
-  const cols = 5;
+/** The slot indices orthogonally beside `index` (sharing an edge on the plot). */
+export function adjacentIndices(index) {
+  const cols = PLOT.cols;
   const x = index % cols;
   const y = Math.floor(index / cols);
   const neighbours = [];
   if (x > 0) neighbours.push(index - 1);
   if (x < cols - 1) neighbours.push(index + 1);
   if (y > 0) neighbours.push(index - cols);
-  if (y < 2) neighbours.push(index + cols);
-  return neighbours.some((i) => state.slots[i] && state.slots[i].type === 'seating');
+  if (y < PLOT.rows - 1) neighbours.push(index + cols);
+  return neighbours;
+}
+
+/** True when a Seating Terrace stands in a slot orthogonally beside `index`. */
+export function seatingBeside(state, index) {
+  return adjacentIndices(index).some((i) => state.slots[i] && state.slots[i].type === 'seating');
+}
+
+/** The synergy pair two building types form side by side, or null. */
+export function synergyNameFor(typeA, typeB) {
+  for (const pair of SYNERGIES) {
+    const [a, b] = pair.types;
+    if ((typeA === a && typeB === b) || (typeA === b && typeB === a)) return pair.name;
+  }
+  return null;
+}
+
+/**
+ * The active synergy pairs touching the stall at `index`: one entry per
+ * neighbouring selling stall whose type pairs with this one, naming the pair
+ * and the partner slot. Empty for support buildings and lonely stalls.
+ */
+export function synergyPairsAt(state, index) {
+  const building = state.slots[index];
+  if (!building || BUILDINGS[building.type].kind !== 'sell') return [];
+  const pairs = [];
+  for (const partner of adjacentIndices(index)) {
+    const other = state.slots[partner];
+    if (!other || BUILDINGS[other.type].kind !== 'sell') continue;
+    const name = synergyNameFor(building.type, other.type);
+    if (name) pairs.push({ name, partner, partnerType: other.type });
+  }
+  return pairs;
+}
+
+/**
+ * Every active synergy pair on the plot tonight, each counted once
+ * (`a` left of or above `b`): the list the plot draws as gold links and the
+ * profit screen counts.
+ */
+export function activeSynergies(state) {
+  const active = [];
+  for (let i = 0; i < state.slots.length; i += 1) {
+    const building = state.slots[i];
+    if (!building || BUILDINGS[building.type].kind !== 'sell') continue;
+    for (const partner of adjacentIndices(i)) {
+      if (partner <= i) continue;
+      const other = state.slots[partner];
+      if (!other || BUILDINGS[other.type].kind !== 'sell') continue;
+      const name = synergyNameFor(building.type, other.type);
+      if (name) active.push({ a: i, b: partner, name });
+    }
+  }
+  return active;
+}
+
+/** Willingness multiplier from the pairs touching `index`: 1.1 per pair, stacked. */
+export function synergyMultiplier(state, index) {
+  return SYNERGY_WILLINGNESS ** synergyPairsAt(state, index).length;
 }
 
 /** The lantern pull tonight: high wind halves what the gardens contribute. */
@@ -67,6 +131,49 @@ export function attractiveness(state) {
 export function criticFootfall(state) {
   const stars = state.critic?.lastStars ?? 0;
   return stars > 0 ? CRITIC_FOOTFALL[stars] : 1;
+}
+
+/** Your cheapest selling stall of `type` tonight ({index, price}), or null. */
+export function cheapestStallOfType(state, type) {
+  let best = null;
+  for (let i = 0; i < state.slots.length; i += 1) {
+    const b = state.slots[i];
+    if (!b || b.type !== type) continue;
+    if (!best || b.price < best.price) best = { index: i, price: b.price };
+  }
+  return best;
+}
+
+/**
+ * The chance this guest defects to the rival cart instead of queueing: only
+ * when the rival trades tonight, the guest is hungry for the rival's dish,
+ * and the rival undercuts your cheapest stall of that type. The wider the
+ * relative undercut, the likelier the defection; students defect most
+ * readily. The critic never defects, and matching the rival's price wins
+ * every guest back. Deterministic in the prices alone — the caller rolls.
+ */
+export function rivalDefectChance(state, guest) {
+  const rival = state.rival;
+  if (!rival || !guest || guest.critic) return 0;
+  if (guest.taste !== rival.type) return 0;
+  const yours = cheapestStallOfType(state, rival.type);
+  if (!yours || rival.price >= yours.price) return 0;
+  const gap = (yours.price - rival.price) / Math.max(1, yours.price);
+  let chance = Math.min(RIVAL_DEFECT_MAX, gap * RIVAL_DEFECT_SLOPE);
+  if (guest.kind === 'student') chance += RIVAL_STUDENT_BONUS;
+  return Math.min(RIVAL_DEFECT_CAP, chance);
+}
+
+/**
+ * What one defection costs you: the bill the guest would have paid at your
+ * cheapest stall of the rival's type (the rival's own price when you sell
+ * none of it). Priced into the avoidable-loss audit — a fairer price recovers it.
+ */
+export function rivalLossValue(state) {
+  const rival = state.rival;
+  if (!rival) return 0;
+  const yours = cheapestStallOfType(state, rival.type);
+  return yours ? yours.price : rival.price;
 }
 
 /**
@@ -103,6 +210,7 @@ export function tomorrowForecast(state) {
   const event = state.forecast?.event ?? 'none';
   const trend = state.forecast?.trend ?? 'snack';
   const weather = state.forecast?.weather ?? 'clear';
+  const rival = state.forecast?.rival ?? null;
   const season = seasonForDay(state.day);
   const tomorrowSeason = seasonForDay(state.day + 1);
   return {
@@ -112,6 +220,9 @@ export function tomorrowForecast(state) {
     trendName: BUILDINGS[trend].name,
     weather,
     weatherName: WEATHERS[weather].name,
+    rival,
+    rivalTypeName: rival ? BUILDINGS[rival.type].name : null,
+    rivalPrice: rival ? rival.price : null,
     footfall: forecastFootfall(state),
     band: forecastBand(state),
     criticTomorrow: (state.day + 1) % CRITIC_EVERY === 0,
@@ -131,7 +242,7 @@ export function tomorrowForecast(state) {
  * the same way always earns the same review.
  */
 export function criticStars(state, building, waited, index) {
-  const fair = willingness(state, building);
+  const fair = willingness(state, building, index);
   let score = 3;
   if (building.price <= fair * 0.85) score += 1;
   else if (building.price > fair * 1.3) score -= 1.5;
@@ -143,8 +254,50 @@ export function criticStars(state, building, waited, index) {
   return Math.max(1, Math.min(5, Math.round(score)));
 }
 
-/** The most a guest will happily pay at this building tonight. */
-export function willingness(state, building) {
+/**
+ * The tip a served guest leaves on a bill of `paid` at `happiness` (0..1):
+ * nothing below the happy line, 15% of the bill for a happy guest, 25% for a
+ * joyful one, never less than $1 when a tip is left. Deterministic — the same
+ * service always earns the same tip, so a fair price and a short queue pay in
+ * cash the same night. The caller keeps the critic from tipping.
+ */
+export function tipFor(paid, happiness) {
+  if (happiness >= TIP_JOYFUL) return Math.max(1, Math.round(paid * TIP_JOYFUL_RATE));
+  if (happiness >= TIP_HAPPY) return Math.max(1, Math.round(paid * TIP_RATE));
+  return 0;
+}
+
+/**
+ * The day-end star rating, 1-5: the whole night judged at once from its net
+ * profit, guests served vs lost, and avoidable loss. Three stars is a solid
+ * night that paid its way; four takes a strong profit or a clean lane; five
+ * takes both an exceptional profit and a night with nobody lost and nothing
+ * wasted. A loss and a lane full of walk-aways cost. A night with no guests
+ * served rates 1 — no service, no rating. Deterministic from the ledger
+ * numbers alone.
+ */
+export function dayStars({ net = 0, served = 0, lost = 0, avoidableTotal = 0 } = {}) {
+  if (served <= 0) return 1;
+  let score = 3;
+  if (net >= 800) score += 1.5;
+  else if (net >= 400) score += 1;
+  else if (net >= 150) score += 0.5;
+  else if (net >= 0) score += 0;
+  else if (net >= -100) score -= 0.5;
+  else score -= 1.5;
+  if (lost === 0) score += 0.5;
+  else if (lost > served * 0.5) score -= 0.5;
+  if (avoidableTotal === 0) score += 0.5;
+  else if (avoidableTotal >= 100) score -= 0.5;
+  return Math.max(1, Math.min(5, Math.round(score)));
+}
+
+/**
+ * The most a guest will happily pay at this building tonight. When the stall's
+ * slot `index` is named, its neighbour synergy pairs lift the fair price 10%
+ * each — a paired stall may fairly charge more.
+ */
+export function willingness(state, building, index = -1) {
   const spec = BUILDINGS[building.type];
   let value = spec.price * (0.8 + 0.4 * state.reputation) * EVENTS[state.event].spend
     * seasonOf(state).spend;
@@ -152,6 +305,7 @@ export function willingness(state, building) {
   if (state.weather === 'heat' && building.type === 'drink') value *= HEAT_DRINK_MULTIPLIER;
   value *= 1 + 0.08 * (building.level - 1);
   if (building.staffRole === 'hawker') value *= HAWKER_WILLINGNESS;
+  if (index >= 0) value *= synergyMultiplier(state, index);
   return value;
 }
 
@@ -160,9 +314,9 @@ export function willingness(state, building) {
  * their kind's purse — tourists pay 30% more, students 20% less. The critic
  * is always judged against the base price above, never a kind's purse.
  */
-export function willingnessFor(state, building, guest) {
+export function willingnessFor(state, building, guest, index = -1) {
   const kind = GUEST_KINDS[guest?.kind];
-  return willingness(state, building) * (kind ? kind.spend : 1);
+  return willingness(state, building, index) * (kind ? kind.spend : 1);
 }
 
 /** A fresh served-by-kind counter for one day's trading. */
@@ -237,6 +391,7 @@ export function settleDay(state) {
   const ledger = {
     day: state.day,
     revenue: Math.round(state.today.revenue),
+    tips: Math.round(state.today.tips ?? 0),
     restock: Math.round(state.today.restock),
     build: Math.round(state.today.build),
     wages,
@@ -251,23 +406,43 @@ export function settleDay(state) {
     season: seasonForDay(state.day),
     seasonName: seasonOf(state).name,
     forecast: state.forecast
-      ? { event: state.forecast.event, trend: state.forecast.trend, weather: state.forecast.weather ?? 'clear' }
+      ? { event: state.forecast.event, trend: state.forecast.trend, weather: state.forecast.weather ?? 'clear', rival: state.forecast.rival ?? null }
+      : null,
+    rival: state.rival
+      ? {
+        type: state.rival.type, typeName: BUILDINGS[state.rival.type].name,
+        price: state.rival.price,
+        lostGuests: state.today.rivalLost ?? 0,
+        lostValue: Math.round(state.today.rivalLostValue ?? 0),
+      }
       : null,
     pnl: audit,
-    best: best ? { name: best.name, revenue: best.revenue, served: best.served, margin: best.margin } : null,
+    best: best ? { name: best.name, revenue: best.revenue + best.tips, served: best.served, margin: best.margin } : null,
     avoidable,
     kinds: { ...emptyKindCounts(), ...(state.today.kinds ?? {}) },
+    synergies: (() => {
+      const active = activeSynergies(state);
+      return { count: active.length, names: [...new Set(active.map((p) => p.name))] };
+    })(),
   };
-  ledger.net = ledger.revenue - ledger.restock - ledger.build - ledger.wages - ledger.rent;
+  ledger.net = ledger.revenue + ledger.tips - ledger.restock - ledger.build - ledger.wages - ledger.rent;
+  ledger.stars = dayStars({
+    net: ledger.net, served: ledger.served,
+    lost: ledger.lost + (ledger.rival?.lostGuests ?? 0),
+    avoidableTotal: avoidable.total,
+  });
   state.money -= wages + DAILY_RENT;
   state.totals.revenue += ledger.revenue;
+  state.totals.tips = (state.totals.tips ?? 0) + ledger.tips;
   state.totals.served += ledger.served;
   state.totals.lost += ledger.lost;
+  state.totals.rivalLost = (state.totals.rivalLost ?? 0) + (ledger.rival?.lostGuests ?? 0);
   state.ledger.push(ledger);
-  state.today = { revenue: 0, restock: 0, build: 0, served: 0, lost: 0, kinds: emptyKindCounts() };
+  state.today = { revenue: 0, tips: 0, restock: 0, build: 0, served: 0, lost: 0, kinds: emptyKindCounts(), rivalLost: 0, rivalLostValue: 0 };
   for (const slot of state.slots) {
     if (!slot || BUILDINGS[slot.type].kind !== 'sell') continue;
     slot.todayRevenue = 0;
+    slot.todayTips = 0;
     slot.todayServed = 0;
     slot.todayLost = 0;
     slot.todayRestock = 0;
@@ -277,9 +452,10 @@ export function settleDay(state) {
 
 /**
  * The per-stall P&L audit for today: one row per selling building with its
- * revenue, guests served and lost, restock spend, and cash margin (revenue
- * minus restock minus the value of stock spoiled tonight at `spoilRate`).
- * Sorted best margin first — the audit the profit screen and panels read.
+ * revenue (bills paid), guest tips on top, guests served and lost, restock
+ * spend, and cash margin (revenue plus tips minus restock minus the value of
+ * stock spoiled tonight at `spoilRate`). Sorted best margin first — the audit
+ * the profit screen and panels read.
  */
 export function stallPnL(state, spoilRate = SPOILAGE_RATE) {
   const rows = [];
@@ -292,13 +468,14 @@ export function stallPnL(state, spoilRate = SPOILAGE_RATE) {
       index: i,
       name: BUILDINGS[b.type].name,
       revenue: Math.round(b.todayRevenue),
+      tips: Math.round(b.todayTips ?? 0),
       served: b.todayServed,
       lost: b.todayLost,
       restock: Math.round(b.todayRestock),
       spoiledUnits,
       spoilValue,
       lostValue: b.todayLost * b.price,
-      margin: Math.round(b.todayRevenue - b.todayRestock - spoilValue),
+      margin: Math.round(b.todayRevenue + (b.todayTips ?? 0) - b.todayRestock - spoilValue),
     });
   }
   rows.sort((a, c) => c.margin - a.margin || c.revenue - a.revenue);
@@ -313,9 +490,10 @@ export function bestStall(state, spoilRate = SPOILAGE_RATE) {
 
 /**
  * The avoidable loss: money left on the lane today that better play recovers —
- * stock that spoiled overnight (a shed, tighter restocking) plus sales lost to
- * guests who walked away (staffing, seating, fairer prices). Exact from the
- * audit rows, never estimated from totals.
+ * stock that spoiled overnight (a shed, tighter restocking), sales lost to
+ * guests who walked away (staffing, seating, fairer prices), and guests who
+ * defected to the rival cart's undercut (match the price to win them back).
+ * Exact from the audit rows and the rival counters, never estimated.
  */
 export function avoidableLoss(state, spoilRate = SPOILAGE_RATE) {
   let spoilValue = 0;
@@ -328,7 +506,12 @@ export function avoidableLoss(state, spoilRate = SPOILAGE_RATE) {
     spoiledUnits += row.spoiledUnits;
     lostGuests += row.lost;
   }
-  return { total: spoilValue + lostValue, spoilValue, lostValue, spoiledUnits, lostGuests };
+  const rivalValue = Math.round(state.today.rivalLostValue ?? 0);
+  const rivalGuests = state.today.rivalLost ?? 0;
+  return {
+    total: spoilValue + lostValue + rivalValue,
+    spoilValue, lostValue, spoiledUnits, lostGuests, rivalValue, rivalGuests,
+  };
 }
 
 /** 'won', 'bankrupt' or null, judged at a day end. */

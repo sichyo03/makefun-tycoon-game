@@ -1,14 +1,16 @@
 // The whole market in one state object, plus the player's actions on it: build,
 // upgrade, demolish, restock, set prices, hire and assign staff. The day clock runs
 // 17:00 to 23:00; at close the economy settles the day and the profit screen opens.
-// Each day start also rolls tomorrow's forecast (next event, trend and weather),
-// so today's stock, prices and staffing can be planned against tomorrow's crowd
-// and sky. Weather is rolled with its own day's season weights, so the forecast
-// stays exact across a season turn. No DOM here — the renderer only reads this state.
+// Each day start also rolls tomorrow's forecast (next event, trend, weather and
+// the rival cart's dish and price), so today's stock, prices and staffing can be
+// planned against tomorrow's crowd, sky and undercut. Weather is rolled with its
+// own day's season weights, so the forecast stays exact across a season turn.
+// No DOM here — the renderer only reads this state.
 import {
   BUILDINGS, CRITIC_AT, CRITIC_EVERY, DAY_END_HOUR, DAY_SECONDS, DAY_START_HOUR,
   DEMOLISH_REFUND, EVENT_IDS, LEVEL_CAPACITY, MAX_LEVEL, MAX_STAFF, PLOT,
-  RESTOCK_BATCH, SEASONS, SHED_CAPACITY_BONUS, STAFF_ROLE_IDS, START_MONEY,
+  RESTOCK_BATCH, RIVAL_FROM_DAY, RIVAL_PRICE_MIN_FACTOR, RIVAL_PRICE_SPAN,
+  SEASONS, SHED_CAPACITY_BONUS, STAFF_ROLE_IDS, START_MONEY,
   TREND_TYPES, UPGRADE_COST_RATE, WEATHERS, WEATHER_IDS, seasonForDay,
 } from './config.js';
 import { attractiveness, countSupport, emptyKindCounts, settleDay } from './economy.js';
@@ -34,11 +36,12 @@ export function createWorld(rng) {
     event: 'none',
     trend: 'snack',
     weather: 'clear',
-    forecast: { event: 'none', trend: 'snack', weather: 'clear' },
+    rival: null,
+    forecast: { event: 'none', trend: 'snack', weather: 'clear', rival: null },
     critic: { tonight: false, arrived: false, stars: 0, lastStars: 0, stallName: '' },
     spawnTimer: 0,
-    today: { revenue: 0, restock: 0, build: 0, served: 0, lost: 0, kinds: emptyKindCounts() },
-    totals: { revenue: 0, served: 0, lost: 0 },
+    today: { revenue: 0, tips: 0, restock: 0, build: 0, served: 0, lost: 0, kinds: emptyKindCounts(), rivalLost: 0, rivalLostValue: 0 },
+    totals: { revenue: 0, tips: 0, served: 0, lost: 0, rivalLost: 0 },
     ledger: [],
     lastLedger: null,
     dayOpen: false,
@@ -79,9 +82,23 @@ export function rollWeather(rng, day = 1) {
   return 'clear';
 }
 
-/** Roll a whole night ahead for `day`: event, trend dish and weather together. */
+/**
+ * Roll the rival cart's offer for `day`: one dish at its own price (0.70x to
+ * 1.15x the dish's base price), or null before the rival opens. Rolled a day
+ * ahead with the rest of the night, so the forecast names tomorrow's undercut
+ * exactly and tonight's prices can answer it.
+ */
+export function rollRival(rng, day = 1) {
+  if (day < RIVAL_FROM_DAY) return null;
+  const type = rng.pick(TREND_TYPES);
+  const factor = RIVAL_PRICE_MIN_FACTOR + rng.next() * RIVAL_PRICE_SPAN;
+  const price = Math.max(1, Math.round(BUILDINGS[type].price * factor));
+  return { type, price };
+}
+
+/** Roll a whole night ahead for `day`: event, trend dish, weather and rival. */
 export function rollNight(rng, day = 1) {
-  return { ...rollEventTrend(rng), weather: rollWeather(rng, day) };
+  return { ...rollEventTrend(rng), weather: rollWeather(rng, day), rival: rollRival(rng, day) };
 }
 
 /**
@@ -95,6 +112,7 @@ export function rollDay(state, rng, useForecast = false) {
   state.event = today.event;
   state.trend = today.trend;
   state.weather = today.weather ?? 'clear';
+  state.rival = today.rival ?? null;
   state.forecast = rollNight(rng, state.day + 1);
   state.critic.tonight = isCriticNight(state);
   state.critic.arrived = false;
@@ -105,7 +123,9 @@ export function rollDay(state, rng, useForecast = false) {
   state.dayOpen = true;
   const season = SEASONS[seasonForDay(state.day)];
   const tomorrowSeason = SEASONS[seasonForDay(state.day + 1)];
-  state.notices.push(`Day ${state.day} (${season.name}): ${WEATHERS[state.weather].name}, ${state.event === 'none' ? 'a calm evening' : state.event} — trend: ${BUILDINGS[state.trend].name}${state.critic.tonight ? ' — critic night' : ''} — tomorrow (${tomorrowSeason.name}): ${WEATHERS[state.forecast.weather].name}, ${state.forecast.event === 'none' ? 'calm' : state.forecast.event}, trend ${BUILDINGS[state.forecast.trend].name}`);
+  const rivalNote = state.rival ? ` — rival sells ${BUILDINGS[state.rival.type].name} at $${state.rival.price}` : '';
+  const rivalTomorrow = state.forecast.rival ? `, rival ${BUILDINGS[state.forecast.rival.type].name} $${state.forecast.rival.price}` : '';
+  state.notices.push(`Day ${state.day} (${season.name}): ${WEATHERS[state.weather].name}, ${state.event === 'none' ? 'a calm evening' : state.event} — trend: ${BUILDINGS[state.trend].name}${state.critic.tonight ? ' — critic night' : ''}${rivalNote} — tomorrow (${tomorrowSeason.name}): ${WEATHERS[state.forecast.weather].name}, ${state.forecast.event === 'none' ? 'calm' : state.forecast.event}, trend ${BUILDINGS[state.forecast.trend].name}${rivalTomorrow}`);
 }
 
 /** Stock capacity of a selling building, shed bonus included. */
@@ -141,10 +161,12 @@ export function build(state, index, type) {
     staffRole: null,
     autoRestock: true,
     todayRevenue: 0,
+    todayTips: 0,
     todayServed: 0,
     todayLost: 0,
     todayRestock: 0,
     lifeRevenue: 0,
+    lifeTips: 0,
     lifeServed: 0,
   };
   return true;

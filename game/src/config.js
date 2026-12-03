@@ -1,7 +1,9 @@
 // Senja Market Tycoon — every number the game runs on, in one place: the plot, the
-// seven building types with their costs, the day clock, staff wages, the five nightly
-// events, the four weathers, the four guest kinds, the critic-night review cycle,
-// the tomorrow forecast, the three-season campaign calendar, and the win goal.
+// ten building types with their costs, the seven neighbour synergy pairs, the day
+// clock, staff wages, the five nightly events, the four weathers, the four guest
+// kinds, the critic-night review cycle, guest tips and the day-end star rating,
+// the rival cart's nightly undercut, the tomorrow forecast, the three-season
+// campaign calendar, and the win goal.
 // Nothing here touches the DOM, so the whole simulation can be stepped and tested
 // headlessly.
 
@@ -76,7 +78,7 @@ export const SEATING_PATIENCE_BONUS = 8;
 export const STAFF_SPEED = 0.62;
 
 /**
- * The seven building types. Selling types carry a price, a per-unit stock cost and a
+ * The ten building types. Selling types carry a price, a per-unit stock cost and a
  * service time; support types change the market around them instead of selling.
  */
 export const BUILDINGS = {
@@ -96,6 +98,18 @@ export const BUILDINGS = {
     name: 'Dessert Stand', kind: 'sell', cost: 180, price: 8, stockCost: 3, service: 2.6,
     blurb: 'Sweet cakes and shaved ice.',
   },
+  grill: {
+    name: 'Grill Corner', kind: 'sell', cost: 220, price: 9, stockCost: 3, service: 3.0,
+    blurb: 'Charcoal satay, smoky and slow.',
+  },
+  coffee: {
+    name: 'Coffee Cart', kind: 'sell', cost: 110, price: 5, stockCost: 2, service: 1.8,
+    blurb: 'Hot coffee for the night crowd.',
+  },
+  fruit: {
+    name: 'Fruit Stall', kind: 'sell', cost: 100, price: 5, stockCost: 2, service: 1.6,
+    blurb: 'Cut fruit, fresh and quick.',
+  },
   seating: {
     name: 'Seating Terrace', kind: 'support', cost: 140,
     blurb: 'Tables beside a stall: longer patience, happier guests.',
@@ -111,6 +125,29 @@ export const BUILDINGS = {
 };
 export const BUILDING_IDS = Object.keys(BUILDINGS);
 
+/**
+ * The seven neighbour synergy pairs: two selling stalls built side by side (slots
+ * sharing an edge) whose food belongs together lift each other — guests will pay
+ * 10% more at either stall and drift toward the pair when choosing where to queue.
+ * Pairs stack: a Drink Cart between a Noodle Kitchen and a Dessert Stand earns
+ * both bonuses. Placement is therefore a decision that compounds with prices,
+ * staffing and the forecast — pair the trend stall before a festival night.
+ * Pairs are drawn as gold links on the plot and counted on the profit screen.
+ */
+export const SYNERGIES = [
+  { types: ['noodle', 'drink'], name: 'Broth & Brew', blurb: 'Noodles with a cold drink beside them.' },
+  { types: ['drink', 'dessert'], name: 'Sweet Sip', blurb: 'Iced drinks beside the cakes.' },
+  { types: ['snack', 'dessert'], name: 'Sweet & Savoury', blurb: 'Fried snacks beside something sweet.' },
+  { types: ['snack', 'noodle'], name: 'Lane Classics', blurb: 'The two lane staples side by side.' },
+  { types: ['grill', 'drink'], name: 'Grill & Chill', blurb: 'Smoky satay with something cold beside it.' },
+  { types: ['coffee', 'dessert'], name: 'Coffee & Cake', blurb: 'Hot coffee beside the sweet stand.' },
+  { types: ['fruit', 'drink'], name: 'Fresh Press', blurb: 'Cut fruit beside the iced drinks.' },
+];
+/** Willingness multiplier each active pair grants both of its stalls. */
+export const SYNERGY_WILLINGNESS = 1.1;
+/** Stall-choice pull each active pair adds when guests pick where to queue. */
+export const SYNERGY_PULL = 0.1;
+
 /** The five nightly events; one is rolled at each day start (or none). */
 export const EVENTS = {
   none: { name: 'A calm evening', footfall: 1, spend: 1, blurb: 'Nothing special tonight.' },
@@ -123,7 +160,7 @@ export const EVENT_IDS = Object.keys(EVENTS);
 
 /** Each day one food type is the trend and guests pay more for it. */
 export const TREND_MULTIPLIER = 1.5;
-export const TREND_TYPES = ['snack', 'noodle', 'drink', 'dessert'];
+export const TREND_TYPES = ['snack', 'noodle', 'drink', 'dessert', 'grill', 'coffee', 'fruit'];
 
 /**
  * The four guest kinds in the lane. Regulars are the baseline. Families buy two
@@ -186,6 +223,53 @@ export const CRITIC_EVERY = 3;
 export const CRITIC_AT = 0.72;
 /** Footfall multiplier the morning after a review, indexed by stars (1..5). */
 export const CRITIC_FOOTFALL = [0, 0.8, 0.9, 1, 1.18, 1.35];
+
+/**
+ * Guest tips and the day-end star rating — the feel layer that prices a happy
+ * lane. A guest who leaves happy tips on top of the bill (a joyful guest tips
+ * more), so fair prices, short queues, seating, a Host and upgraded stalls pay
+ * in cash the same night, not only in reputation. Tips land in the till at
+ * once, show on the coin floater, and settle as their own ledger line. At day
+ * end the whole night is rated 1-5 stars from its net profit, guests served
+ * vs lost, and avoidable loss — the rating the profit screen prints large, so
+ * a good night and a bad month you could have avoided both read at a glance.
+ * The critic never tips: the review is the verdict, not the purse.
+ */
+/** Happiness at or above which a served guest tips. */
+export const TIP_HAPPY = 0.75;
+/** Tip as a share of the bill for a happy guest. */
+export const TIP_RATE = 0.15;
+/** Happiness at or above which a served guest tips generously. */
+export const TIP_JOYFUL = 0.9;
+/** Tip as a share of the bill for a joyful guest. */
+export const TIP_JOYFUL_RATE = 0.25;
+
+/**
+ * The rival cart: from Day 2 a rival stall parks at the lane's edge selling one
+ * dish a night at its own rolled price — forecast a day ahead like the event,
+ * trend and weather, so tomorrow's undercut can be answered tonight (match the
+ * price, upgrade the stall, put a Hawker on it). A guest hungry for the rival's
+ * dish may defect when the rival is cheaper than your cheapest stall of that
+ * type; students, who count every coin, defect most readily. Defectors are
+ * priced at your stall's price in the avoidable-loss audit — money left on the
+ * lane that a fairer price recovers. The critic never defects: the review is
+ * of your lane, not the rival's.
+ */
+/** First day the rival cart trades (Day 1 is yours alone). */
+export const RIVAL_FROM_DAY = 2;
+/** The rival's name on its sign, banner and profit screen. */
+export const RIVAL_NAME = 'Rival Cart';
+/** Rival price factor band against the dish's base price: 0.70x to 1.15x. */
+export const RIVAL_PRICE_MIN_FACTOR = 0.7;
+export const RIVAL_PRICE_SPAN = 0.45;
+/** Defect chance per unit of relative undercut (gap / your price). */
+export const RIVAL_DEFECT_SLOPE = 1.2;
+/** Defect chance cap before the student bonus. */
+export const RIVAL_DEFECT_MAX = 0.6;
+/** Extra defect chance for students, who weigh price double. */
+export const RIVAL_STUDENT_BONUS = 0.15;
+/** Defect chance hard cap with every bonus counted. */
+export const RIVAL_DEFECT_CAP = 0.75;
 
 /**
  * Tomorrow forecast: at each day start the next night's event and trend dish are

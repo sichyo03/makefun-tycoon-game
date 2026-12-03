@@ -1,22 +1,29 @@
 // Everything the player sees, drawn on one canvas: the twilight lane under
 // tonight's season-tinted sky and weather (rain streaks, a heat glow,
-// wind-blown leaves), the plot of buildable slots with seven distinct
-// building silhouettes and each stall's takings today, the four guest kinds
-// queueing and paying at their own sizes, the one HUD strip (money, day,
-// clock, reputation, stock), the side panel (build menu, building controls
-// with per-stall P&L, staff list, ledger with tomorrow's forecast), the banner
-// (tonight's season, weather and event, trend, critic and tomorrow's
-// forecast), and the title, profit (best stall, avoidable loss, tonight's
-// crowd, the season) and game-over screens. The panel's buttons are computed
-// here and shared with input, so what is drawn is exactly what can be clicked.
+// wind-blown leaves), the plot of buildable slots with ten distinct
+// building silhouettes, each stall's takings today (bills plus guest tips)
+// and gold links joining neighbour synergy pairs, the four guest kinds
+// queueing and paying at their own sizes (happy guests tip on the coin
+// floater; some defect to the rival cart at the gate strip when it undercuts),
+// the one HUD strip (money, day, clock, reputation, stock), the
+// side panel (build menu, building controls with per-stall P&L, synergy
+// pairs and the rival's price, staff list, ledger with tomorrow's forecast),
+// the banner (tonight's season, weather and event, trend, critic, rival and
+// tomorrow's forecast), and the title, profit (guest tips, the day's star
+// rating, best stall, avoidable loss, tonight's crowd, synergy pairs, the
+// rival's take, the season) and game-over screens.
+// The panel's buttons are computed here and shared with input, so what is
+// drawn is exactly what can be clicked.
 import {
   BUILDINGS, BUILDING_IDS, EVENTS, GOAL_DAY, GOAL_NET_WORTH, GUEST_KINDS,
-  MAX_STAFF, SEASONS, STAFF_ROLES, VIEW, WEATHERS, seasonForDay,
+  MAX_STAFF, RIVAL_NAME, SEASONS, STAFF_ROLES, SYNERGY_WILLINGNESS, VIEW,
+  WEATHERS, seasonForDay,
 } from './config.js';
 import {
-  bestStall, crowdMix, netWorth, seasonOf, staffRolesSummary, tomorrowForecast,
+  activeSynergies, bestStall, crowdMix, dayStars, netWorth, seasonOf,
+  staffRolesSummary, synergyPairsAt, tomorrowForecast,
 } from './economy.js';
-import { BANNER, HUD, PANEL, PLOT_AREA, slotRect } from './layout.js';
+import { BANNER, HUD, PANEL, PLOT_AREA, slotCentre, slotRect } from './layout.js';
 import { capacityOf, clockLabel, totalStock, upgradeCost } from './world.js';
 
 export const SCREEN_TITLE = 'title';
@@ -243,6 +250,104 @@ export function createRenderer(canvas) {
         ctx.lineTo(fx + 6, top + 22);
         ctx.fill();
       }
+    } else if (type === 'grill') {
+      // Charcoal pit with skewers and rising smoke.
+      ctx.fillStyle = '#3a2a1a';
+      ctx.fillRect(r.x + 22, ground - 30, r.w - 44, 30);
+      ctx.fillStyle = '#e4572e';
+      ctx.fillRect(r.x + 30, ground - 34, r.w - 60, 7);
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(r.x + 38, ground - 34, 18, 7);
+      ctx.fillRect(r.x + 78, ground - 34, 18, 7);
+      ctx.strokeStyle = '#f5efe0';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 4; i += 1) {
+        const sx = r.x + 38 + i * 24;
+        ctx.beginPath();
+        ctx.moveTo(sx, ground - 34);
+        ctx.lineTo(sx + 8, ground - 52);
+        ctx.stroke();
+        ctx.fillStyle = '#b5651d';
+        ctx.fillRect(sx + 1, ground - 50, 8, 7);
+        ctx.fillRect(sx + 3, ground - 43, 8, 7);
+      }
+      ctx.fillStyle = 'rgba(245,239,224,0.55)';
+      ctx.beginPath();
+      ctx.arc(cx - 16, top + 22, 7, 0, Math.PI * 2);
+      ctx.arc(cx + 2, top + 12, 9, 0, Math.PI * 2);
+      ctx.arc(cx + 20, top + 24, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5d3d1c';
+      ctx.fillRect(r.x + 18, top + 30, 5, ground - top - 30);
+      ctx.fillRect(r.x + r.w - 23, top + 30, 5, ground - top - 30);
+      ctx.fillStyle = '#7a4a21';
+      ctx.beginPath();
+      ctx.moveTo(r.x + 10, top + 32);
+      ctx.lineTo(cx, top + 14);
+      ctx.lineTo(r.x + r.w - 10, top + 32);
+      ctx.fill();
+    } else if (type === 'coffee') {
+      // Cart with a big steaming cup on top.
+      ctx.fillStyle = '#5d3d1c';
+      ctx.fillRect(r.x + 28, ground - 36, r.w - 56, 26);
+      ctx.fillStyle = '#2e2e38';
+      ctx.beginPath();
+      ctx.arc(r.x + 46, ground - 6, 9, 0, Math.PI * 2);
+      ctx.arc(r.x + r.w - 46, ground - 6, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f5efe0';
+      ctx.beginPath();
+      ctx.moveTo(cx - 26, ground - 62);
+      ctx.lineTo(cx + 26, ground - 62);
+      ctx.lineTo(cx + 20, ground - 36);
+      ctx.lineTo(cx - 20, ground - 36);
+      ctx.fill();
+      ctx.fillStyle = '#6f4e37';
+      ctx.fillRect(cx - 24, ground - 62, 48, 6);
+      ctx.strokeStyle = '#f5efe0';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx + 32, ground - 50, 9, -1.2, 1.2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(245,239,224,0.75)';
+      ctx.lineWidth = 2.5;
+      for (const dx of [-12, 0, 12]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + dx, ground - 68);
+        ctx.quadraticCurveTo(cx + dx - 5, ground - 78, cx + dx, ground - 88);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(r.x + 34, ground - 48, 10, 12);
+      ctx.fillRect(r.x + r.w - 44, ground - 48, 10, 12);
+    } else if (type === 'fruit') {
+      // Stall with crates of bright fruit under a green canopy.
+      ctx.fillStyle = '#8a5a2b';
+      ctx.fillRect(r.x + 18, top + 34, 6, ground - top - 34);
+      ctx.fillRect(r.x + r.w - 24, top + 34, 6, ground - top - 34);
+      for (let i = 0; i < 6; i += 1) {
+        ctx.fillStyle = i % 2 ? '#f5efe0' : '#7fb069';
+        ctx.beginPath();
+        ctx.moveTo(r.x + 8 + i * 22.6, top + 36);
+        ctx.lineTo(r.x + 8 + (i + 1) * 22.6, top + 36);
+        ctx.lineTo(r.x + 8 + (i + 0.5) * 22.6, top + 12);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#6d4420';
+      ctx.fillRect(r.x + 14, ground - 20, r.w - 28, 20);
+      const fruitColours = ['#e4572e', '#f2c14e', '#bc4b8c', '#7fb069', '#f28c28', '#e4572e'];
+      for (let i = 0; i < 6; i += 1) {
+        ctx.fillStyle = fruitColours[i];
+        ctx.beginPath();
+        ctx.arc(r.x + 30 + i * 18, ground - 26, 8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (let i = 0; i < 5; i += 1) {
+        ctx.fillStyle = fruitColours[(i + 2) % fruitColours.length];
+        ctx.beginPath();
+        ctx.arc(r.x + 39 + i * 18, ground - 38, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else if (type === 'seating') {
       // Two tables with umbrellas.
       for (const dx of [-38, 38]) {
@@ -345,10 +450,12 @@ export function createRenderer(canvas) {
     if (BUILDINGS[b.type].kind === 'sell') {
       roundRect(r.x + 6, r.y + 6, 44, 20, 6, 'rgba(16,12,34,0.85)', null);
       text(`$${b.price}`, r.x + 28, r.y + 21, 14, GOLD, 'center', 'bold');
-      // Today's takings on the stall itself — the P&L audit at a glance.
-      if (b.todayRevenue > 0) {
+      // Today's takings on the stall itself — bills plus guest tips, the P&L
+      // audit at a glance.
+      const takings = b.todayRevenue + (b.todayTips ?? 0);
+      if (takings > 0) {
         roundRect(r.x + r.w / 2 - 32, r.y + 6, 64, 20, 6, 'rgba(16,12,34,0.85)', null);
-        text(`+$${Math.round(b.todayRevenue)}`, r.x + r.w / 2, r.y + 21, 13, GOOD, 'center', 'bold');
+        text(`+$${Math.round(takings)}`, r.x + r.w / 2, r.y + 21, 13, GOOD, 'center', 'bold');
       }
       // Stock bar.
       const cap = capacityOf(state, b);
@@ -358,6 +465,59 @@ export function createRenderer(canvas) {
       ctx.fillRect(r.x + 10, r.y + r.h - 12, (r.w - 20) * Math.min(1, b.stock / cap), 7);
       text(`${b.stock}`, r.x + r.w - 8, r.y + r.h - 14, 11, DIM, 'right');
     }
+  }
+
+  /**
+   * Neighbour synergy pairs as gold links between paired stalls, with a "+10%"
+   * pill at the midpoint — placement you can read at a glance, even shrunk.
+   * Drawn over the stalls, under the guests.
+   */
+  function drawSynergies(state) {
+    for (const pair of activeSynergies(state)) {
+      const a = slotCentre(pair.a);
+      const b = slotCentre(pair.b);
+      ctx.strokeStyle = 'rgba(242, 193, 78, 0.35)';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      for (const p of [a, b]) {
+        ctx.fillStyle = GOLD;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      roundRect(mx - 27, my - 10, 54, 20, 9, 'rgba(16,12,34,0.9)', GOLD);
+      text('+10%', mx, my + 5, 13, GOLD, 'center', 'bold');
+    }
+  }
+
+  /**
+   * The rival cart's badge at the banner's right end: tonight's dish and
+   * price, and how many guests it has taken today — the undercut you answer
+   * with prices, read at a glance beside tonight's weather and event.
+   * Defectors walk to the cart's pitch at the gate strip's right end.
+   */
+  function drawRival(state) {
+    const rival = state.rival;
+    if (!rival) return;
+    const w = 188;
+    const x = BANNER.x + BANNER.w - w - 8;
+    const y = BANNER.y + 7;
+    roundRect(x, y, w, 34, 8, 'rgba(58, 20, 20, 0.95)', BAD);
+    const dish = BUILDINGS[rival.type].name.split(' ')[0];
+    text(`${RIVAL_NAME}: ${dish} $${rival.price}`, x + w / 2, y + 15, 14, '#ffb3a0', 'center', 'bold');
+    const taken = state.today.rivalLost ?? 0;
+    text(taken > 0 ? `took ${taken} guests today` : 'nobody defected yet', x + w / 2, y + 29, 11, '#ffb3a0', 'center');
   }
 
   function drawCustomers(state) {
@@ -463,7 +623,8 @@ export function createRenderer(canvas) {
     text(`${season.name} · ${wx.name} · ${ev.name} — ${ev.blurb}`, BANNER.x + 16, BANNER.y + 21, 15, INK, 'left', 'bold');
     const fc = tomorrowForecast(state);
     const turn = fc.seasonTurnsTomorrow ? ` · ${fc.tomorrowSeasonName} tomorrow!` : '';
-    const tomorrow = `Tomorrow: ${fc.band} ${fc.weatherName} ${fc.eventName} · ${fc.trendName}${fc.criticTomorrow ? ' · Critic night' : ''}${turn}`;
+    const evShort = fc.event === 'none' ? 'calm' : fc.eventName;
+    const tomorrow = `Tomorrow: ${fc.band} ${fc.weatherName} ${evShort}${fc.rival ? ` · Rival ${fc.rivalTypeName.split(' ')[0]} $${fc.rivalPrice}` : ''}${fc.criticTomorrow ? ' · Critic night' : ''}${turn}`;
     let second = `Trend today: ${BUILDINGS[state.trend].name} (guests pay more) · ${tomorrow}`;
     if (state.critic?.tonight) {
       second = state.critic.stars > 0
@@ -482,9 +643,9 @@ export function createRenderer(canvas) {
         text(b.label, b.x + b.w / 2, b.y + 22, 15, INK, 'center', 'bold');
       } else if (b.kind === 'card') {
         roundRect(b.x, b.y, b.w, b.h, 10, b.disabled ? 'rgba(46,39,96,0.5)' : '#3a3168', b.disabled ? 'rgba(201,194,232,0.3)' : DIM);
-        text(b.label, b.x + 14, b.y + 24, 17, b.disabled ? DIM : INK, 'left', 'bold');
-        text(b.sub, b.x + 14, b.y + 44, 12.5, DIM);
-        text(b.price, b.x + b.w - 14, b.y + 26, 17, b.disabled ? DIM : GOLD, 'right', 'bold');
+        text(b.label, b.x + 14, b.y + 19, 15, b.disabled ? DIM : INK, 'left', 'bold');
+        text(b.sub, b.x + 14, b.y + 36, 11.5, DIM);
+        text(b.price, b.x + b.w - 14, b.y + 19, 15, b.disabled ? DIM : GOLD, 'right', 'bold');
       } else if (b.kind === 'row') {
         roundRect(b.x, b.y, b.w, b.h, 8, '#3a3168', DIM);
         text(b.label, b.x + 12, b.y + 21, 14, INK);
@@ -502,7 +663,7 @@ export function createRenderer(canvas) {
       drawLedgerDetails(state);
     } else if (ui.selected < 0) {
       text('Click a plot slot to build.', PANEL.x + 16, PANEL.y + 120, 16, INK);
-      text('Keys 1-7 build, arrows move,', PANEL.x + 16, PANEL.y + 144, 14, DIM);
+      text('Keys 1-9,0 build, arrows move,', PANEL.x + 16, PANEL.y + 144, 14, DIM);
       text('Space pauses, F speeds up.', PANEL.x + 16, PANEL.y + 164, 14, DIM);
     }
   }
@@ -521,9 +682,28 @@ export function createRenderer(canvas) {
       const role = STAFF_ROLES[b.staffRole];
       text(`Queue ${b.queue.length}   ${role ? `${role.name} — ${role.blurb}` : 'Unstaffed'}`, PANEL.x + 16, y, 15, DIM);
       y += 22;
-      text(`Today +$${Math.round(b.todayRevenue)} · ${b.todayServed} served · ${b.todayLost} lost`, PANEL.x + 16, y, 15, GOLD, 'left', 'bold');
+      text(`Today +$${Math.round(b.todayRevenue + (b.todayTips ?? 0))} · ${b.todayServed} served · $${Math.round(b.todayTips ?? 0)} tips`, PANEL.x + 16, y, 15, GOLD, 'left', 'bold');
       y += 22;
       text(`Auto-restock ${b.autoRestock ? 'ON' : 'OFF'}`, PANEL.x + 16, y, 15, DIM);
+      y += 22;
+      const pairs = synergyPairsAt(state, ui.selected);
+      if (pairs.length > 0) {
+        const names = [...new Set(pairs.map((p) => p.name))].join(' · ');
+        const pct = Math.round((SYNERGY_WILLINGNESS ** pairs.length - 1) * 100);
+        text(`Synergy: ${names} (+${pct}%)`, PANEL.x + 16, y, 14, GOLD, 'left', 'bold');
+      } else {
+        text('Synergy: none — pair a partner beside it', PANEL.x + 16, y, 14, DIM);
+      }
+      y += 22;
+      if (state.rival && state.rival.type === b.type) {
+        if (b.price <= state.rival.price) {
+          text(`Rival sells this at $${state.rival.price} — you hold the lane`, PANEL.x + 16, y, 14, GOOD, 'left', 'bold');
+        } else {
+          text(`Rival sells this at $${state.rival.price} — match it to win guests back`, PANEL.x + 16, y, 14, BAD, 'left', 'bold');
+        }
+      } else if (state.rival) {
+        text(`Rival tonight: ${BUILDINGS[state.rival.type].name} $${state.rival.price}`, PANEL.x + 16, y, 14, DIM);
+      }
     } else {
       text('Support building — no sales,', PANEL.x + 16, y, 15, DIM);
       y += 22;
@@ -546,11 +726,12 @@ export function createRenderer(canvas) {
   }
 
   function drawLedgerDetails(state) {
-    let y = PANEL.y + 92;
+    let y = PANEL.y + 86;
     text('Today so far', PANEL.x + 16, y, 18, INK, 'left', 'bold');
     y += 26;
     const rows = [
       ['Revenue', `$${Math.round(state.today.revenue)}`],
+      ['Guest tips', `$${Math.round(state.today.tips ?? 0)}`],
       ['Restock', `-$${Math.round(state.today.restock)}`],
       ['Building', `-$${Math.round(state.today.build)}`],
       ['Served / lost', `${state.today.served} / ${state.today.lost}`],
@@ -564,7 +745,12 @@ export function createRenderer(canvas) {
       rows.push(['Critic', 'tonight 21:20']);
     }
     const top = bestStall(state);
-    if (top) rows.push(['Top stall today', `${top.name} +$${top.revenue}`]);
+    if (top) rows.push(['Top stall today', `${top.name} +$${top.revenue + top.tips}`]);
+    rows.push(['Synergy pairs', `${activeSynergies(state).length} (+10% each)`]);
+    if (state.rival) {
+      rows.push([`Rival ${BUILDINGS[state.rival.type].name} $${state.rival.price}`,
+        `lost ${state.today.rivalLost ?? 0} ($${Math.round(state.today.rivalLostValue ?? 0)})`]);
+    }
     rows.push(['Crowd served', crowdMix(state.today.kinds, true)]);
     const roster = staffRolesSummary(state);
     if (roster.total > 0) {
@@ -577,19 +763,23 @@ export function createRenderer(canvas) {
     const fc = tomorrowForecast(state);
     rows.push(['Tomorrow', `${fc.band} ${fc.weatherName} ${fc.eventName}`]);
     rows.push(['Trend tomorrow', fc.trendName]);
+    if (fc.rival) rows.push(['Rival tomorrow', `${fc.rivalTypeName} $${fc.rivalPrice}`]);
     if (fc.criticTomorrow) rows.push(['Critic tomorrow', '21:20']);
     for (const [k, v] of rows) {
       text(k, PANEL.x + 16, y, 15, DIM);
       text(v, PANEL.x + PANEL.w - 16, y, 15, INK, 'right', 'bold');
-      y += 22;
+      y += 19;
     }
-    y += 10;
+    y += 8;
     text('Past days', PANEL.x + 16, y, 16, INK, 'left', 'bold');
-    y += 24;
-    for (const l of state.ledger.slice(-6)) {
-      text(`Day ${l.day}`, PANEL.x + 16, y, 14, DIM);
+    y += 22;
+    for (const l of state.ledger.slice(-5)) {
+      const stars = l.stars ?? dayStars({
+        net: l.net, served: l.served, lost: l.lost, avoidableTotal: l.avoidable?.total ?? 0,
+      });
+      text(`Day ${l.day} ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}`, PANEL.x + 16, y, 14, DIM);
       text(`${l.net >= 0 ? '+' : ''}$${l.net}`, PANEL.x + PANEL.w - 16, y, 14, l.net >= 0 ? GOOD : BAD, 'right', 'bold');
-      y += 20;
+      y += 19;
     }
     if (state.ledger.length === 0) text('No settled days yet.', PANEL.x + 16, y, 14, DIM);
   }
@@ -604,10 +794,10 @@ export function createRenderer(canvas) {
     roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.95)', GOLD);
     text('SENJA MARKET TYCOON', VIEW.width / 2, y + 78, 52, GOLD, 'center', 'bold');
     text('Build a twilight night market, stall by stall.', VIEW.width / 2, y + 116, 20, INK, 'center');
-    text('7 building types · 3 upgrade levels · 5 events · 4 weathers · 3 seasons', VIEW.width / 2, y + 158, 17, DIM, 'center');
-    text('6 staff in 3 roles · 4 guest kinds · critic nights · forecast · P&L audit', VIEW.width / 2, y + 182, 17, DIM, 'center');
+    text('10 stalls · 3 upgrades · 5 events · 4 weathers · 3 seasons · synergy · rival cart', VIEW.width / 2, y + 158, 17, DIM, 'center');
+    text('6 staff · 3 roles · 4 guest kinds · critic · forecast · P&L · tips & stars', VIEW.width / 2, y + 182, 17, DIM, 'center');
     text(`Goal: net worth $${GOAL_NET_WORTH.toLocaleString('en-US')} by Day ${GOAL_DAY} — go broke and the lane closes.`, VIEW.width / 2, y + 222, 16, INK, 'center');
-    text('Mouse: click slots and panels. Keys: 1-7 build · arrows move · Space pause · F speed', VIEW.width / 2, y + 250, 14, DIM, 'center');
+    text('Mouse: click slots and panels. Keys: 1-9,0 build · arrows move · Space pause · F speed', VIEW.width / 2, y + 250, 14, DIM, 'center');
     text('Click or press Space to open the market', VIEW.width / 2, y + 296, 19, GOLD, 'center', 'bold');
     void state;
   }
@@ -618,13 +808,14 @@ export function createRenderer(canvas) {
     const l = state.lastLedger;
     if (!l) return;
     const w = 600;
-    const h = 600;
+    const h = 630;
     const x = (VIEW.width - w) / 2;
-    const y = 60;
+    const y = 45;
     roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.97)', GOLD);
     text(`Day ${l.day} — Profit Ledger`, VIEW.width / 2, y + 52, 30, GOLD, 'center', 'bold');
     const rows = [
       ['Revenue', `+$${l.revenue.toLocaleString('en-US')}`],
+      ['Guest tips', `+$${(l.tips ?? 0).toLocaleString('en-US')}`],
       ['Restock costs', `-$${l.restock.toLocaleString('en-US')}`],
       ['Building & upgrades', `-$${l.build.toLocaleString('en-US')}`],
       ['Staff wages', `-$${l.wages.toLocaleString('en-US')}`],
@@ -640,7 +831,7 @@ export function createRenderer(canvas) {
     for (const [k, v] of rows) {
       text(k, x + 48, ry, 18, DIM);
       text(v, x + w - 48, ry, 18, INK, 'right', 'bold');
-      ry += 30;
+      ry += 24;
     }
     ctx.strokeStyle = DIM;
     ctx.beginPath();
@@ -649,27 +840,44 @@ export function createRenderer(canvas) {
     ctx.stroke();
     text('Net profit', x + 48, ry + 26, 22, INK, 'left', 'bold');
     text(`${l.net >= 0 ? '+' : ''}$${l.net.toLocaleString('en-US')}`, x + w - 48, ry + 26, 26, l.net >= 0 ? GOOD : BAD, 'right', 'bold');
-    ry += 62;
+    ry += 48;
+    const stars = l.stars ?? dayStars({
+      net: l.net, served: l.served, lost: l.lost, avoidableTotal: l.avoidable?.total ?? 0,
+    });
+    text(`Day rating ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)} ${stars}/5`, VIEW.width / 2, ry, 20, GOLD, 'center', 'bold');
+    ry += 24;
     if (l.best) {
       text(`Best stall: ${l.best.name} +$${l.best.revenue.toLocaleString('en-US')} (${l.best.served} served)`, VIEW.width / 2, ry, 19, GOLD, 'center', 'bold');
-      ry += 28;
+      ry += 24;
     }
     if (l.avoidable) {
       if (l.avoidable.total > 0) {
-        text(`Avoidable loss $${l.avoidable.total.toLocaleString('en-US')} — ${l.avoidable.lostGuests} lost, ${l.avoidable.spoiledUnits} spoiled`, VIEW.width / 2, ry, 18, BAD, 'center', 'bold');
+        text(`Avoidable loss $${l.avoidable.total.toLocaleString('en-US')} — ${l.avoidable.lostGuests} lost${l.avoidable.rivalGuests ? `, ${l.avoidable.rivalGuests} to rival` : ''}, ${l.avoidable.spoiledUnits} spoiled`, VIEW.width / 2, ry, 18, BAD, 'center', 'bold');
       } else {
         text('Avoidable loss $0 — clean night, nothing wasted', VIEW.width / 2, ry, 18, GOOD, 'center', 'bold');
       }
-      ry += 28;
+      ry += 24;
     }
     if (l.kinds) {
       text(`Crowd: ${crowdMix(l.kinds)}`, VIEW.width / 2, ry, 17, INK, 'center');
-      ry += 26;
+      ry += 24;
+    }
+    if (l.synergies) {
+      text(`Synergy pairs: ${l.synergies.count} active (+10% each)`, VIEW.width / 2, ry, 17, GOLD, 'center', 'bold');
+      ry += 24;
+    }
+    if (l.rival) {
+      if (l.rival.lostGuests > 0) {
+        text(`Rival ${l.rival.typeName} $${l.rival.price} — lost ${l.rival.lostGuests} guests ($${l.rival.lostValue.toLocaleString('en-US')})`, VIEW.width / 2, ry, 17, BAD, 'center', 'bold');
+      } else {
+        text(`Rival ${l.rival.typeName} $${l.rival.price} — beaten, nobody defected`, VIEW.width / 2, ry, 17, GOOD, 'center', 'bold');
+      }
+      ry += 24;
     }
     text(`${l.seasonName ?? seasonOf(state).name} · Cash $${state.money.toLocaleString('en-US')} · Worth $${netWorth(state).toLocaleString('en-US')} / $${GOAL_NET_WORTH.toLocaleString('en-US')}`, VIEW.width / 2, ry, 17, DIM, 'center');
     const fc = tomorrowForecast(state);
     text(`Tomorrow: ${fc.band} — ${fc.weatherName} · ${fc.eventName}`, VIEW.width / 2, ry + 28, 18, GOLD, 'center', 'bold');
-    text(`trend ${fc.trendName}${fc.criticTomorrow ? ' · Critic night 21:20' : ''}${fc.seasonTurnsTomorrow ? ` · ${fc.tomorrowSeasonName} tomorrow!` : ''} — plan stock, prices, staff`, VIEW.width / 2, ry + 52, 16, INK, 'center');
+    text(`trend ${fc.trendName}${fc.rival ? ` · Rival ${fc.rivalTypeName} $${fc.rivalPrice}` : ''}${fc.criticTomorrow ? ' · Critic night 21:20' : ''}${fc.seasonTurnsTomorrow ? ` · ${fc.tomorrowSeasonName} tomorrow!` : ''} — plan stock, prices, staff`, VIEW.width / 2, ry + 52, 16, INK, 'center');
     text('Click or press Space for the next day', VIEW.width / 2, y + h - 34, 18, GOLD, 'center', 'bold');
   }
 
@@ -703,11 +911,13 @@ export function createRenderer(canvas) {
       if (state.slots[i]) drawBuilding(state, i);
       else drawEmptySlot(i);
     }
+    drawSynergies(state);
     drawCustomers(state);
     drawWeather(state);
     drawHud(state, ui);
     drawPanel(state, ui);
     drawBanner(state, ui);
+    drawRival(state);
     if (screen === SCREEN_TITLE) drawTitle(state);
     else if (screen === SCREEN_PROFIT) drawProfit(state);
     else if (screen === SCREEN_PAUSED) drawPaused();
@@ -746,16 +956,16 @@ export function panelButtons(state, ui) {
       const spec = BUILDINGS[id];
       buttons.push({
         id: `build:${id}`, kind: 'card',
-        x: PANEL.x + 12, y, w: PANEL.w - 24, h: 56,
+        x: PANEL.x + 12, y, w: PANEL.w - 24, h: 44,
         label: spec.name, sub: spec.blurb, price: `$${spec.cost}`,
         disabled: state.money < spec.cost,
       });
-      y += 62;
+      y += 48;
     }
   } else if (ui.panel === 'building' && ui.selected >= 0 && state.slots[ui.selected]) {
     const b = state.slots[ui.selected];
     const spec = BUILDINGS[b.type];
-    let y = PANEL.y + 210;
+    let y = PANEL.y + 270;
     if (spec.kind === 'sell') {
       buttons.push({ id: 'price-', kind: 'btn', x: PANEL.x + 12, y, w: 110, h: 36, label: 'Price −$1' });
       buttons.push({ id: 'price+', kind: 'btn', x: PANEL.x + 130, y, w: 110, h: 36, label: 'Price +$1' });

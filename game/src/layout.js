@@ -35,6 +35,11 @@ export function slotCentre(index) {
 /** The gate at the bottom of the lane where guests arrive and leave. */
 export const GATE = { x: PLOT_AREA.x + PLOT_AREA.w / 2, y: PLOT_AREA.y + PLOT_AREA.h + 26 };
 
+/** The rival cart's pitch at the right-hand end of the gate strip. */
+export const RIVAL_PITCH = { x: PLOT_AREA.x + PLOT_AREA.w - 196, y: PLOT_AREA.y + PLOT_AREA.h + 2, w: 188, h: 26 };
+/** Where a defecting guest stands to buy from the rival instead. */
+export const RIVAL_SPOT = { x: RIVAL_PITCH.x + RIVAL_PITCH.w / 2, y: RIVAL_PITCH.y + 30 };
+
 /** How many guests can queue in front of one stall. */
 export const QUEUE_MAX = 5;
 
