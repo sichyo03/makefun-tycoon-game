@@ -1,7 +1,9 @@
 // Senja Market Tycoon — every number the game runs on, in one place: the plot, the
 // seven building types with their costs, the day clock, staff wages, the five nightly
-// events, and the win goal. Nothing here touches the DOM, so the whole simulation can
-// be stepped and tested headlessly.
+// events, the four weathers, the four guest kinds, the critic-night review cycle,
+// the tomorrow forecast, the three-season campaign calendar, and the win goal.
+// Nothing here touches the DOM, so the whole simulation can be stepped and tested
+// headlessly.
 
 /** Logical canvas size the renderer draws to (the screenshots are taken at this size). */
 export const VIEW = { width: 1280, height: 720 };
@@ -22,6 +24,31 @@ export const START_MONEY = 600;
 export const DAILY_RENT = 40;
 export const STAFF_WAGE = 25;
 export const MAX_STAFF = 6;
+
+/**
+ * The three staff roles. A Cook is the old hands-on help: the stall serves 38%
+ * faster. A Host works the queue: guests at that stall wait longer and leave
+ * happier. A Hawker calls the lane in: guests prefer that stall and will pay
+ * more there. Wages differ, so who stands where is a real nightly decision —
+ * a Hawker on the trend stall before a festival, a Host where queues form,
+ * Cooks where the line is longest.
+ */
+export const STAFF_ROLES = {
+  cook: { name: 'Cook', wage: 25, blurb: 'serves 38% faster' },
+  host: { name: 'Host', wage: 22, blurb: 'guests wait longer, leave happier' },
+  hawker: { name: 'Hawker', wage: 28, blurb: 'guests prefer this stall, pay more' },
+};
+export const STAFF_ROLE_IDS = Object.keys(STAFF_ROLES);
+/** Extra seconds a guest will wait at a Host's stall. */
+export const HOST_PATIENCE_BONUS = 10;
+/** Happiness a Host adds to every guest served at their stall. */
+export const HOST_HAPPINESS_BONUS = 0.08;
+/** Willingness multiplier at a Hawker's stall. */
+export const HAWKER_WILLINGNESS = 1.15;
+/** Stall-choice pull a Hawker adds when guests pick where to queue. */
+export const HAWKER_PULL = 0.15;
+/** Any assigned staffer helps a little; a Cook helps most (service multiplier). */
+export const STAFF_HELP_SPEED = 0.85;
 
 /** Win: reach this net worth (cash plus building value) by the end of day 30. */
 export const GOAL_NET_WORTH = 6000;
@@ -97,3 +124,126 @@ export const EVENT_IDS = Object.keys(EVENTS);
 /** Each day one food type is the trend and guests pay more for it. */
 export const TREND_MULTIPLIER = 1.5;
 export const TREND_TYPES = ['snack', 'noodle', 'drink', 'dessert'];
+
+/**
+ * The four guest kinds in the lane. Regulars are the baseline. Families buy two
+ * at a time and wait patiently. Tourists pay well and chase the trend dish but
+ * will not queue long. Students count every coin and wait the longest, so a
+ * cheap stall with a long queue still earns from them. Each kind is drawn at
+ * its own size with its own hat colour, so tonight's crowd reads in the lane.
+ */
+export const GUEST_KINDS = {
+  regular: {
+    name: 'Regular', weight: 0.45, patience: 1, spend: 1, units: 1, size: 9,
+    hat: '#e4572e', blurb: 'The neighbourhood crowd.',
+  },
+  family: {
+    name: 'Family', weight: 0.2, patience: 1.3, spend: 1, units: 2, size: 12,
+    hat: '#7fb069', blurb: 'Buys for two, waits happily.',
+  },
+  tourist: {
+    name: 'Tourist', weight: 0.2, patience: 0.8, spend: 1.3, units: 1, size: 10,
+    hat: '#f2c14e', blurb: 'Pays well, chases the trend, short queue only.',
+  },
+  student: {
+    name: 'Student', weight: 0.15, patience: 1.4, spend: 0.8, units: 1, size: 8,
+    hat: '#2e86ab', blurb: 'Counts every coin, waits the longest.',
+  },
+};
+export const GUEST_KIND_IDS = Object.keys(GUEST_KINDS);
+
+/**
+ * The four weathers, rolled independently of the nightly event and forecast a day
+ * ahead like it: rain thins the crowd and shortens patience unless guests can sit
+ * dry, a heatwave makes iced drinks dear, and high wind halves the Lantern
+ * Gardens' pull. Weather is drawn on the lane — rain streaks, a heat glow,
+ * wind-blown leaves — so tonight's sky is read at a glance.
+ */
+export const WEATHERS = {
+  clear: { name: 'Clear', footfall: 1, blurb: 'A mild, clear evening.' },
+  rain: { name: 'Rain', footfall: 0.75, blurb: 'Rain thins the crowd; seating keeps guests dry.' },
+  heat: { name: 'Heatwave', footfall: 1.1, blurb: 'A hot night — iced drinks sell dear.' },
+  wind: { name: 'High wind', footfall: 0.9, blurb: 'Lanterns sway; their pull is halved.' },
+};
+export const WEATHER_IDS = Object.keys(WEATHERS);
+/** Willingness multiplier for drinks on a heatwave night. */
+export const HEAT_DRINK_MULTIPLIER = 1.4;
+/** Patience multiplier in the rain before seating is counted. */
+export const RAIN_PATIENCE_FACTOR = 0.85;
+/** Extra patience seconds a Seating Terrace grants in the rain (dry tables). */
+export const RAIN_SEATING_BONUS = 8;
+/** Fraction of a Lantern Garden's pull that survives high wind. */
+export const WIND_LANTERN_FACTOR = 0.5;
+
+/**
+ * Critic nights: every third evening a reviewer walks the lane late, eats at one
+ * stall, and rates it 1-5 stars on price fairness, wait, level and seating. The
+ * stars move reputation at once and scale the next days' footfall until the next
+ * review — a bad night you could have avoided by pricing fair and staffing up.
+ */
+export const CRITIC_EVERY = 3;
+/** Fraction of the day elapsed when the critic arrives (about 21:20). */
+export const CRITIC_AT = 0.72;
+/** Footfall multiplier the morning after a review, indexed by stars (1..5). */
+export const CRITIC_FOOTFALL = [0, 0.8, 0.9, 1, 1.18, 1.35];
+
+/**
+ * Tomorrow forecast: at each day start the next night's event and trend dish are
+ * rolled ahead and shown to the player (banner, ledger, profit screen), so stock,
+ * prices, staffing and upgrades can be planned a day ahead — restock before a
+ * festival, hold restocking for a supplier sale, staff up for a critic night.
+ * The forecast is exact (the rolled night is the night that arrives); its crowd
+ * band previews tomorrow's footfall from today's lanterns, reputation and the
+ * critic's last review. Bands split that preview: Quiet, Normal, Busy, Packed.
+ */
+export const FORECAST_QUIET_MAX = 0.85;
+export const FORECAST_BUSY_MIN = 1.25;
+export const FORECAST_PACKED_MIN = 1.7;
+
+/**
+ * The three-season campaign calendar: 30 days in three 10-day seasons, each with
+ * its own crowd, purse and sky, so early building choices pay off differently
+ * later — seating and a shed bought in the Lantern weeks earn their keep when
+ * the Monsoon rains arrive, and stock, staff and upgrades must be ready before
+ * the Festival finish. Weather is rolled with the season's weights (the
+ * forecast rolls tomorrow's weather with tomorrow's season, so it stays exact).
+ * The sky tint shifts with the season, so the campaign arc reads in a frame.
+ */
+export const SEASON_LENGTH = 10;
+export const SEASONS = {
+  lantern: {
+    name: 'Lantern Season', footfall: 1, spend: 1,
+    weatherWeights: { clear: 0.45, rain: 0.2, heat: 0.2, wind: 0.15 },
+    skyTop: '#241d4d', skyMid: '#463a7d', skyLow: '#6d5aa8',
+    blurb: 'Mild opening weeks — learn the lane.',
+  },
+  monsoon: {
+    name: 'Monsoon Season', footfall: 0.9, spend: 1,
+    weatherWeights: { clear: 0.25, rain: 0.45, heat: 0.1, wind: 0.2 },
+    skyTop: '#1c2438', skyMid: '#33415e', skyLow: '#4d5f7a',
+    blurb: 'Rainy weeks — seating and a shed pay off.',
+  },
+  festival: {
+    name: 'Festival Season', footfall: 1.2, spend: 1.1,
+    weatherWeights: { clear: 0.5, rain: 0.15, heat: 0.25, wind: 0.1 },
+    skyTop: '#2e1a3d', skyMid: '#5a2f5e', skyLow: '#8a5a6d',
+    blurb: 'The big finish — crowds spend freely.',
+  },
+};
+export const SEASON_IDS = Object.keys(SEASONS);
+
+/** The season a 1-based day belongs to (days past 30 stay in the last season). */
+export function seasonForDay(day) {
+  const index = Math.min(SEASON_IDS.length - 1, Math.max(0, Math.floor((day - 1) / SEASON_LENGTH)));
+  return SEASON_IDS[index];
+}
+
+/** 1-based day within its season (1..10). */
+export function seasonDay(day) {
+  return ((day - 1) % SEASON_LENGTH) + 1;
+}
+
+/** Days left in the season including today (1 on the season's last day). */
+export function daysLeftInSeason(day) {
+  return SEASON_LENGTH - seasonDay(day) + 1;
+}

@@ -1,14 +1,21 @@
-// Everything the player sees, drawn on one canvas: the twilight lane, the plot of
-// buildable slots with seven distinct building silhouettes, guests queueing and
-// paying, the one HUD strip (money, day, clock, reputation, stock), the side panel
-// (build menu, building controls, staff list, ledger), and the title, profit and
-// game-over screens. The panel's buttons are computed here and shared with input,
-// so what is drawn is exactly what can be clicked.
+// Everything the player sees, drawn on one canvas: the twilight lane under
+// tonight's season-tinted sky and weather (rain streaks, a heat glow,
+// wind-blown leaves), the plot of buildable slots with seven distinct
+// building silhouettes and each stall's takings today, the four guest kinds
+// queueing and paying at their own sizes, the one HUD strip (money, day,
+// clock, reputation, stock), the side panel (build menu, building controls
+// with per-stall P&L, staff list, ledger with tomorrow's forecast), the banner
+// (tonight's season, weather and event, trend, critic and tomorrow's
+// forecast), and the title, profit (best stall, avoidable loss, tonight's
+// crowd, the season) and game-over screens. The panel's buttons are computed
+// here and shared with input, so what is drawn is exactly what can be clicked.
 import {
-  BUILDINGS, BUILDING_IDS, EVENTS, GOAL_DAY, GOAL_NET_WORTH, MAX_STAFF,
-  STAFF_WAGE, VIEW,
+  BUILDINGS, BUILDING_IDS, EVENTS, GOAL_DAY, GOAL_NET_WORTH, GUEST_KINDS,
+  MAX_STAFF, SEASONS, STAFF_ROLES, VIEW, WEATHERS, seasonForDay,
 } from './config.js';
-import { netWorth } from './economy.js';
+import {
+  bestStall, crowdMix, netWorth, seasonOf, staffRolesSummary, tomorrowForecast,
+} from './economy.js';
 import { BANNER, HUD, PANEL, PLOT_AREA, slotRect } from './layout.js';
 import { capacityOf, clockLabel, totalStock, upgradeCost } from './world.js';
 
@@ -53,11 +60,14 @@ export function createRenderer(canvas) {
     }
   }
 
-  function drawBackground() {
+  function drawBackground(state) {
+    // The sky tint follows the season: violet Lantern weeks, grey-blue
+    // Monsoon, warm plum Festival — the campaign arc at a glance.
+    const season = SEASONS[seasonForDay(state.day)];
     const sky = ctx.createLinearGradient(0, 0, 0, VIEW.height);
-    sky.addColorStop(0, '#241d4d');
-    sky.addColorStop(0.55, '#463a7d');
-    sky.addColorStop(1, '#6d5aa8');
+    sky.addColorStop(0, season.skyTop);
+    sky.addColorStop(0.55, season.skyMid);
+    sky.addColorStop(1, season.skyLow);
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, VIEW.width, VIEW.height);
     // String lights across the lane.
@@ -307,18 +317,22 @@ export function createRenderer(canvas) {
     const b = state.slots[index];
     const r = slotRect(index);
     drawBuildingArt(b.type, r);
-    // Staff member behind the counter.
+    // Staff member behind the counter, cap coloured by role (Cook gold,
+    // Host green, Hawker pink) with the role named under the figure.
     if (b.staffed) {
       const cx = r.x + r.w / 2;
       const cy = r.y + r.h - 52;
+      const roleColours = { cook: '#f2c14e', host: '#7fb069', hawker: '#bc4b8c' };
+      const roleColour = roleColours[b.staffRole] ?? '#f2c14e';
       ctx.fillStyle = '#2e86ab';
       ctx.fillRect(cx - 9, cy, 18, 16);
       ctx.fillStyle = '#f2c9a0';
       ctx.beginPath();
       ctx.arc(cx, cy - 6, 8, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#f2c14e';
+      ctx.fillStyle = roleColour;
       ctx.fillRect(cx - 9, cy - 14, 18, 5);
+      text(STAFF_ROLES[b.staffRole]?.name ?? 'Staff', cx, cy + 27, 11, roleColour, 'center', 'bold');
     }
     // Name, level pips, price tag.
     text(BUILDINGS[b.type].name, r.x + r.w / 2, r.y + r.h - 20, 14, INK, 'center', 'bold');
@@ -331,6 +345,11 @@ export function createRenderer(canvas) {
     if (BUILDINGS[b.type].kind === 'sell') {
       roundRect(r.x + 6, r.y + 6, 44, 20, 6, 'rgba(16,12,34,0.85)', null);
       text(`$${b.price}`, r.x + 28, r.y + 21, 14, GOLD, 'center', 'bold');
+      // Today's takings on the stall itself — the P&L audit at a glance.
+      if (b.todayRevenue > 0) {
+        roundRect(r.x + r.w / 2 - 32, r.y + 6, 64, 20, 6, 'rgba(16,12,34,0.85)', null);
+        text(`+$${Math.round(b.todayRevenue)}`, r.x + r.w / 2, r.y + 21, 13, GOOD, 'center', 'bold');
+      }
       // Stock bar.
       const cap = capacityOf(state, b);
       ctx.fillStyle = 'rgba(16,12,34,0.8)';
@@ -345,21 +364,42 @@ export function createRenderer(canvas) {
     const sorted = [...state.customers].sort((a, b) => a.y - b.y);
     for (const g of sorted) {
       const bobY = Math.sin(g.bob) * 1.6;
+      // Each kind walks at its own size: families largest (with a child in
+      // tow), students smallest; the critic towers over all of them.
+      const r = g.critic ? 13 : (GUEST_KINDS[g.kind]?.size ?? 9);
       ctx.fillStyle = 'rgba(0,0,0,0.3)';
       ctx.beginPath();
-      ctx.ellipse(g.x, g.y + 9, 8, 3, 0, 0, Math.PI * 2);
+      ctx.ellipse(g.x, g.y + r + 1, r, 3, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = g.vip ? '#f2c14e' : '#e8e3d5';
       ctx.beginPath();
-      ctx.arc(g.x, g.y + bobY, 8, 0, Math.PI * 2);
+      ctx.arc(g.x, g.y + bobY, r, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = g.colour;
       ctx.beginPath();
-      ctx.arc(g.x, g.y + bobY - 3, 8, Math.PI, 0);
+      ctx.arc(g.x, g.y + bobY - 3, r, Math.PI, 0);
       ctx.fill();
-      ctx.fillRect(g.x - 10, g.y + bobY - 4, 20, 3);
+      ctx.fillRect(g.x - r - 2, g.y + bobY - 4, (r + 2) * 2, 3);
+      if (g.kind === 'family' && !g.critic) {
+        ctx.fillStyle = '#e8e3d5';
+        ctx.beginPath();
+        ctx.arc(g.x + r + 5, g.y + bobY + 4, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = g.colour;
+        ctx.beginPath();
+        ctx.arc(g.x + r + 5, g.y + bobY + 2, 5, Math.PI, 0);
+        ctx.fill();
+      }
+      if (g.critic) {
+        ctx.strokeStyle = GOLD;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(g.x, g.y + bobY, r + 3, 0, Math.PI * 2);
+        ctx.stroke();
+        text('★ CRITIC', g.x, g.y - 24, 13, GOLD, 'center', 'bold');
+      }
       if (g.mode === 'queue' && g.waited > g.patience * 0.7) {
-        text('!', g.x, g.y - 16, 14, BAD, 'center', 'bold');
+        text('!', g.x, g.y - r - 8, 14, BAD, 'center', 'bold');
       }
     }
     for (const f of state.floaters) {
@@ -370,11 +410,67 @@ export function createRenderer(canvas) {
     }
   }
 
+  /**
+   * Tonight's weather drawn over the lane: rain streaks slanting down, a warm
+   * glow on a heatwave night, leaves drifting on high wind. Positions derive
+   * from the day clock alone, so a staged frame always renders the same sky.
+   */
+  function drawWeather(state) {
+    const weather = state.weather ?? 'clear';
+    if (weather === 'clear') return;
+    const t = state.clock;
+    if (weather === 'rain') {
+      ctx.strokeStyle = 'rgba(174, 194, 255, 0.5)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      const fall = (t * 340) % 720;
+      for (let i = 0; i < 120; i += 1) {
+        const x = (i * 131) % VIEW.width;
+        const y = ((i * 89) + fall) % VIEW.height;
+        ctx.moveTo(x, y);
+        ctx.lineTo(x - 4, y + 15);
+      }
+      ctx.stroke();
+    } else if (weather === 'heat') {
+      const glow = ctx.createRadialGradient(
+        VIEW.width / 2, -80, 60, VIEW.width / 2, -80, 560,
+      );
+      glow.addColorStop(0, 'rgba(255, 150, 60, 0.34)');
+      glow.addColorStop(1, 'rgba(255, 150, 60, 0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+      ctx.fillStyle = 'rgba(255, 180, 90, 0.85)';
+      ctx.beginPath();
+      ctx.arc(VIEW.width / 2, 6, 34, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (weather === 'wind') {
+      ctx.fillStyle = 'rgba(245, 239, 224, 0.75)';
+      for (let i = 0; i < 26; i += 1) {
+        const x = ((i * 197) + t * 150) % (VIEW.width + 40) - 20;
+        const y = 90 + ((i * 61) % 520) + Math.sin(t * 2 + i) * 10;
+        ctx.beginPath();
+        ctx.ellipse(x, y, 6, 3, 0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
   function drawBanner(state, ui) {
     roundRect(BANNER.x, BANNER.y, BANNER.w, BANNER.h, 10, PANEL_BG, null);
     const ev = EVENTS[state.event];
-    text(`${ev.name} — ${ev.blurb}`, BANNER.x + 16, BANNER.y + 21, 15, INK, 'left', 'bold');
-    text(`Trend today: ${BUILDINGS[state.trend].name} (guests pay more)`, BANNER.x + 16, BANNER.y + 40, 13, DIM);
+    const wx = WEATHERS[state.weather ?? 'clear'];
+    const season = seasonOf(state);
+    text(`${season.name} · ${wx.name} · ${ev.name} — ${ev.blurb}`, BANNER.x + 16, BANNER.y + 21, 15, INK, 'left', 'bold');
+    const fc = tomorrowForecast(state);
+    const turn = fc.seasonTurnsTomorrow ? ` · ${fc.tomorrowSeasonName} tomorrow!` : '';
+    const tomorrow = `Tomorrow: ${fc.band} ${fc.weatherName} ${fc.eventName} · ${fc.trendName}${fc.criticTomorrow ? ' · Critic night' : ''}${turn}`;
+    let second = `Trend today: ${BUILDINGS[state.trend].name} (guests pay more) · ${tomorrow}`;
+    if (state.critic?.tonight) {
+      second = state.critic.stars > 0
+        ? `Critic rated ${state.critic.stallName} ${'★'.repeat(state.critic.stars)}${'☆'.repeat(5 - state.critic.stars)} · ${tomorrow}`
+        : `Trend: ${BUILDINGS[state.trend].name} pays more · Critic tonight 21:20 · ${tomorrow}`;
+    }
+    text(second, BANNER.x + 16, BANNER.y + 40, 13, state.critic?.tonight || fc.criticTomorrow || fc.seasonTurnsTomorrow ? GOLD : DIM);
     if (ui.message) text(ui.message, BANNER.x + BANNER.w - 16, BANNER.y + 21, 14, GOLD, 'right', 'bold');
   }
 
@@ -416,14 +512,17 @@ export function createRenderer(canvas) {
     const spec = BUILDINGS[b.type];
     let y = PANEL.y + 92;
     text(`${spec.name} — Lv ${b.level}`, PANEL.x + 16, y, 19, INK, 'left', 'bold');
-    y += 22;
+    y += 20;
     text(spec.blurb, PANEL.x + 16, y, 13, DIM);
-    y += 26;
+    y += 24;
     if (spec.kind === 'sell') {
       text(`Price $${b.price}   Stock ${b.stock}/${capacityOf(state, b)}`, PANEL.x + 16, y, 16, INK);
-      y += 24;
-      text(`Queue ${b.queue.length}   ${b.staffed ? 'Staffed (fast)' : 'Unstaffed'}`, PANEL.x + 16, y, 15, DIM);
-      y += 24;
+      y += 22;
+      const role = STAFF_ROLES[b.staffRole];
+      text(`Queue ${b.queue.length}   ${role ? `${role.name} — ${role.blurb}` : 'Unstaffed'}`, PANEL.x + 16, y, 15, DIM);
+      y += 22;
+      text(`Today +$${Math.round(b.todayRevenue)} · ${b.todayServed} served · ${b.todayLost} lost`, PANEL.x + 16, y, 15, GOLD, 'left', 'bold');
+      y += 22;
       text(`Auto-restock ${b.autoRestock ? 'ON' : 'OFF'}`, PANEL.x + 16, y, 15, DIM);
     } else {
       text('Support building — no sales,', PANEL.x + 16, y, 15, DIM);
@@ -434,9 +533,12 @@ export function createRenderer(canvas) {
 
   function drawStaffDetails(state, ui) {
     let y = PANEL.y + 92;
-    text(`Staff ${state.staff.length}/${MAX_STAFF} — $${STAFF_WAGE}/day each`, PANEL.x + 16, y, 17, INK, 'left', 'bold');
+    const summary = staffRolesSummary(state);
+    text(`Staff ${state.staff.length}/${MAX_STAFF} — wages $${summary.wageBill}/day`, PANEL.x + 16, y, 17, INK, 'left', 'bold');
     y += 24;
-    text('Assigned staff serve 38% faster.', PANEL.x + 16, y, 13, DIM);
+    text(`Cook x${summary.counts.cook} · Host x${summary.counts.host} · Hawker x${summary.counts.hawker}`, PANEL.x + 16, y, 14, GOLD, 'left', 'bold');
+    y += 20;
+    text('Cook fast · Host patient · Hawker pays more', PANEL.x + 16, y, 13, DIM);
     if (state.staff.length === 0) {
       text('No staff yet — hire below.', PANEL.x + 16, y + 34, 15, DIM);
     }
@@ -455,6 +557,27 @@ export function createRenderer(canvas) {
       ['Cash', `$${state.money.toLocaleString('en-US')}`],
       ['Net worth', `$${netWorth(state).toLocaleString('en-US')}`],
     ];
+    if (state.critic?.lastStars > 0) {
+      rows.push(['Critic last review',
+        `${'★'.repeat(state.critic.lastStars)}${'☆'.repeat(5 - state.critic.lastStars)}`]);
+    } else if (state.critic?.tonight) {
+      rows.push(['Critic', 'tonight 21:20']);
+    }
+    const top = bestStall(state);
+    if (top) rows.push(['Top stall today', `${top.name} +$${top.revenue}`]);
+    rows.push(['Crowd served', crowdMix(state.today.kinds, true)]);
+    const roster = staffRolesSummary(state);
+    if (roster.total > 0) {
+      rows.push(['Staff', `${roster.total} (Cook ${roster.counts.cook} · Host ${roster.counts.host} · Hawker ${roster.counts.hawker})`]);
+    }
+    rows.push(['Weather tonight', WEATHERS[state.weather ?? 'clear'].name]);
+    const fcSeason = tomorrowForecast(state);
+    rows.push(['Season', `${fcSeason.seasonName} (${fcSeason.seasonDay}/10)`]);
+    if (fcSeason.seasonTurnsTomorrow) rows.push(['Season turns', `${fcSeason.tomorrowSeasonName} tomorrow`]);
+    const fc = tomorrowForecast(state);
+    rows.push(['Tomorrow', `${fc.band} ${fc.weatherName} ${fc.eventName}`]);
+    rows.push(['Trend tomorrow', fc.trendName]);
+    if (fc.criticTomorrow) rows.push(['Critic tomorrow', '21:20']);
     for (const [k, v] of rows) {
       text(k, PANEL.x + 16, y, 15, DIM);
       text(v, PANEL.x + PANEL.w - 16, y, 15, INK, 'right', 'bold');
@@ -481,8 +604,8 @@ export function createRenderer(canvas) {
     roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.95)', GOLD);
     text('SENJA MARKET TYCOON', VIEW.width / 2, y + 78, 52, GOLD, 'center', 'bold');
     text('Build a twilight night market, stall by stall.', VIEW.width / 2, y + 116, 20, INK, 'center');
-    text('7 building types · 3 upgrade levels · 5 nightly events', VIEW.width / 2, y + 158, 17, DIM, 'center');
-    text('hire up to 6 staff · set prices · daily profit ledger', VIEW.width / 2, y + 182, 17, DIM, 'center');
+    text('7 building types · 3 upgrade levels · 5 events · 4 weathers · 3 seasons', VIEW.width / 2, y + 158, 17, DIM, 'center');
+    text('6 staff in 3 roles · 4 guest kinds · critic nights · forecast · P&L audit', VIEW.width / 2, y + 182, 17, DIM, 'center');
     text(`Goal: net worth $${GOAL_NET_WORTH.toLocaleString('en-US')} by Day ${GOAL_DAY} — go broke and the lane closes.`, VIEW.width / 2, y + 222, 16, INK, 'center');
     text('Mouse: click slots and panels. Keys: 1-7 build · arrows move · Space pause · F speed', VIEW.width / 2, y + 250, 14, DIM, 'center');
     text('Click or press Space to open the market', VIEW.width / 2, y + 296, 19, GOLD, 'center', 'bold');
@@ -495,9 +618,9 @@ export function createRenderer(canvas) {
     const l = state.lastLedger;
     if (!l) return;
     const w = 600;
-    const h = 470;
+    const h = 600;
     const x = (VIEW.width - w) / 2;
-    const y = 110;
+    const y = 60;
     roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.97)', GOLD);
     text(`Day ${l.day} — Profit Ledger`, VIEW.width / 2, y + 52, 30, GOLD, 'center', 'bold');
     const rows = [
@@ -509,11 +632,15 @@ export function createRenderer(canvas) {
       ['Stock spoiled overnight', `${l.spoiled} units`],
       ['Guests served / lost', `${l.served} / ${l.lost}`],
     ];
+    if (l.critic) {
+      rows.push([`Critic review — ${l.critic.stall}`,
+        `${'★'.repeat(l.critic.stars)}${'☆'.repeat(5 - l.critic.stars)} ${l.critic.stars}/5`]);
+    }
     let ry = y + 96;
     for (const [k, v] of rows) {
       text(k, x + 48, ry, 18, DIM);
       text(v, x + w - 48, ry, 18, INK, 'right', 'bold');
-      ry += 32;
+      ry += 30;
     }
     ctx.strokeStyle = DIM;
     ctx.beginPath();
@@ -523,7 +650,26 @@ export function createRenderer(canvas) {
     text('Net profit', x + 48, ry + 26, 22, INK, 'left', 'bold');
     text(`${l.net >= 0 ? '+' : ''}$${l.net.toLocaleString('en-US')}`, x + w - 48, ry + 26, 26, l.net >= 0 ? GOOD : BAD, 'right', 'bold');
     ry += 62;
-    text(`Cash $${state.money.toLocaleString('en-US')} · Net worth $${netWorth(state).toLocaleString('en-US')} / $${GOAL_NET_WORTH.toLocaleString('en-US')}`, VIEW.width / 2, ry, 17, DIM, 'center');
+    if (l.best) {
+      text(`Best stall: ${l.best.name} +$${l.best.revenue.toLocaleString('en-US')} (${l.best.served} served)`, VIEW.width / 2, ry, 19, GOLD, 'center', 'bold');
+      ry += 28;
+    }
+    if (l.avoidable) {
+      if (l.avoidable.total > 0) {
+        text(`Avoidable loss $${l.avoidable.total.toLocaleString('en-US')} — ${l.avoidable.lostGuests} lost, ${l.avoidable.spoiledUnits} spoiled`, VIEW.width / 2, ry, 18, BAD, 'center', 'bold');
+      } else {
+        text('Avoidable loss $0 — clean night, nothing wasted', VIEW.width / 2, ry, 18, GOOD, 'center', 'bold');
+      }
+      ry += 28;
+    }
+    if (l.kinds) {
+      text(`Crowd: ${crowdMix(l.kinds)}`, VIEW.width / 2, ry, 17, INK, 'center');
+      ry += 26;
+    }
+    text(`${l.seasonName ?? seasonOf(state).name} · Cash $${state.money.toLocaleString('en-US')} · Worth $${netWorth(state).toLocaleString('en-US')} / $${GOAL_NET_WORTH.toLocaleString('en-US')}`, VIEW.width / 2, ry, 17, DIM, 'center');
+    const fc = tomorrowForecast(state);
+    text(`Tomorrow: ${fc.band} — ${fc.weatherName} · ${fc.eventName}`, VIEW.width / 2, ry + 28, 18, GOLD, 'center', 'bold');
+    text(`trend ${fc.trendName}${fc.criticTomorrow ? ' · Critic night 21:20' : ''}${fc.seasonTurnsTomorrow ? ` · ${fc.tomorrowSeasonName} tomorrow!` : ''} — plan stock, prices, staff`, VIEW.width / 2, ry + 52, 16, INK, 'center');
     text('Click or press Space for the next day', VIEW.width / 2, y + h - 34, 18, GOLD, 'center', 'bold');
   }
 
@@ -551,13 +697,14 @@ export function createRenderer(canvas) {
 
   /** Paint one frame of `state` on `screen` with panel state `ui`. */
   function draw(state, screen, ui) {
-    drawBackground();
+    drawBackground(state);
     for (let i = 0; i < state.slots.length; i += 1) {
       drawSlotBase(i, ui);
       if (state.slots[i]) drawBuilding(state, i);
       else drawEmptySlot(i);
     }
     drawCustomers(state);
+    drawWeather(state);
     drawHud(state, ui);
     drawPanel(state, ui);
     drawBanner(state, ui);
@@ -624,19 +771,20 @@ export function panelButtons(state, ui) {
     });
     buttons.push({ id: 'demolish', kind: 'btn', x: PANEL.x + 248, y, w: 124, h: 36, label: 'Demolish' });
   } else if (ui.panel === 'staff') {
-    let y = PANEL.y + 140;
+    let y = PANEL.y + 152;
     state.staff.forEach((member, i) => {
       const where = member.slot >= 0 && state.slots[member.slot]
         ? BUILDINGS[state.slots[member.slot].type].name
         : 'unassigned';
-      buttons.push({ id: `assign:${i}`, kind: 'row', x: PANEL.x + 12, y, w: PANEL.w - 24, h: 32, label: `${member.name} → ${where}`, price: 'assign' });
+      const roleName = STAFF_ROLES[member.role]?.name ?? 'Cook';
+      buttons.push({ id: `assign:${i}`, kind: 'row', x: PANEL.x + 12, y, w: PANEL.w - 24, h: 32, label: `${member.name} · ${roleName} → ${where}`, price: 'assign' });
       y += 38;
       buttons.push({ id: `fire:${i}`, kind: 'btn', x: PANEL.x + 12, y, w: 120, h: 30, label: `Fire ${member.name}` });
       y += 38;
     });
     buttons.push({
       id: 'hire', kind: 'btn', x: PANEL.x + 12, y: PANEL.y + PANEL.h - 52, w: PANEL.w - 24, h: 40,
-      label: `Hire staff ($${STAFF_WAGE}/day)`, disabled: state.staff.length >= MAX_STAFF,
+      label: 'Hire staff — Cook / Host / Hawker', disabled: state.staff.length >= MAX_STAFF,
     });
   }
   return buttons;

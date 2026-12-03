@@ -1,29 +1,53 @@
-// The guests of Senja Market: they arrive at the gate, pick a stall by taste, price
-// and queue length, wait their turn, pay (a coin pops over the counter), and leave
-// happy or not. Their happiness feeds the market's reputation, which feeds tomorrow's
-// crowd — the loop the whole game turns on.
+// The guests of Senja Market: they arrive at the gate in four kinds (regulars,
+// families, tourists, students — each with its own patience, purse and appetite),
+// pick a stall by taste, price and queue length, wait their turn, pay (a coin pops
+// over the counter), and leave happy or not. Their happiness feeds the market's
+// reputation, which feeds tomorrow's crowd — the loop the whole game turns on. On
+// critic nights one guest is the reviewer: served like anyone else, then their
+// stars land on the market.
 import {
-  BASE_PATIENCE, BUILDINGS, LEVEL_SPEED, SEATING_PATIENCE_BONUS, STAFF_SPEED,
+  BASE_PATIENCE, BUILDINGS, GUEST_KIND_IDS, GUEST_KINDS, HAWKER_PULL,
+  HOST_HAPPINESS_BONUS, HOST_PATIENCE_BONUS, LEVEL_SPEED, RAIN_PATIENCE_FACTOR,
+  RAIN_SEATING_BONUS, SEATING_PATIENCE_BONUS, STAFF_HELP_SPEED, STAFF_SPEED,
 } from './config.js';
-import { seatingBeside, willingness } from './economy.js';
+import { criticStars, seatingBeside, willingnessFor } from './economy.js';
 import { GATE, QUEUE_MAX, counterSpot, queueSpot } from './layout.js';
 
 const WALK_SPEED = 95;
-const HAT_COLOURS = ['#e4572e', '#2e86ab', '#f2c14e', '#7fb069', '#bc4b8c', '#5b8e7d', '#d95d39'];
 
 /** Guests per second at attractiveness 1. */
 export const BASE_SPAWN_RATE = 0.55;
 
-/** A fresh guest at the gate, with a taste for one food type. */
+/** Roll one guest kind by the kinds' weights (regulars most, students fewest). */
+export function pickGuestKind(rng) {
+  let roll = rng.next();
+  for (const id of GUEST_KIND_IDS) {
+    roll -= GUEST_KINDS[id].weight;
+    if (roll < 0) return id;
+  }
+  return GUEST_KIND_IDS[0];
+}
+
+/**
+ * A fresh guest at the gate, with a kind and a taste for one food type.
+ * Tourists often arrive hungry for the day's trend dish; everyone else's
+ * taste is their own. The hat colour is the kind's, so the crowd reads.
+ */
 export function makeCustomer(state, rng) {
   const vip = state.event === 'vip' && rng.chance(0.3);
+  const kind = pickGuestKind(rng);
+  const taste = kind === 'tourist' && rng.chance(0.5)
+    ? state.trend
+    : rng.pick(['snack', 'noodle', 'drink', 'dessert']);
   return {
     x: GATE.x + rng.range(-30, 30),
     y: GATE.y,
     speed: WALK_SPEED * rng.range(0.85, 1.15),
-    colour: rng.pick(HAT_COLOURS),
-    taste: rng.pick(['snack', 'noodle', 'drink', 'dessert']),
+    colour: GUEST_KINDS[kind].hat,
+    kind,
+    taste,
     vip,
+    critic: false,
     mode: 'choose',
     target: -1,
     patience: 0,
@@ -32,26 +56,54 @@ export function makeCustomer(state, rng) {
   };
 }
 
-/** How long this building takes to serve one guest right now. */
-export function serviceTime(state, building) {
-  const spec = BUILDINGS[building.type];
-  let t = spec.service * LEVEL_SPEED[building.level - 1];
-  if (building.staffed) t *= STAFF_SPEED;
-  return t;
-}
-
-/** How long a guest will wait at this building before giving up. */
-export function patienceFor(state, index) {
-  let p = BASE_PATIENCE * (0.7 + 0.3 * state.reputation);
-  if (seatingBeside(state, index)) p += SEATING_PATIENCE_BONUS;
-  if (state.event === 'rain' && seatingBeside(state, index)) p += 6;
-  return p;
+/** The night critic at the gate: tastes the day's trend, patient, hard to impress. */
+export function makeCritic(state, rng) {
+  const guest = makeCustomer(state, rng);
+  guest.critic = true;
+  guest.vip = false;
+  guest.kind = 'regular';
+  guest.taste = state.trend;
+  guest.colour = '#f2c14e';
+  return guest;
 }
 
 /**
- * Score every selling building for this guest and pick the best: taste and the day's
- * trend pull, a fair price pulls, a long queue pushes away. Returns a slot index
- * or -1 when nothing is worth queueing for.
+ * How long this building takes to serve one guest right now. A Cook is the
+ * full speed help; any other assigned staffer still lends a hand.
+ */
+export function serviceTime(state, building) {
+  const spec = BUILDINGS[building.type];
+  let t = spec.service * LEVEL_SPEED[building.level - 1];
+  if (building.staffRole === 'cook') t *= STAFF_SPEED;
+  else if (building.staffed) t *= STAFF_HELP_SPEED;
+  return t;
+}
+
+/**
+ * How long this guest will wait at this building before giving up: the stall's
+ * patience (rain shortens it, a Seating Terrace beside the stall lengthens it,
+ * a Host lengthens it more) scaled by the guest's kind — students wait the
+ * longest, tourists the shortest.
+ */
+export function patienceFor(state, index, guest) {
+  let p = BASE_PATIENCE * (0.7 + 0.3 * state.reputation);
+  if (state.weather === 'rain') p *= RAIN_PATIENCE_FACTOR;
+  if (seatingBeside(state, index)) {
+    p += SEATING_PATIENCE_BONUS;
+    if (state.weather === 'rain') p += RAIN_SEATING_BONUS;
+    if (state.event === 'rain') p += 6;
+  }
+  const b = state.slots[index];
+  if (b && b.staffRole === 'host') p += HOST_PATIENCE_BONUS;
+  const kind = GUEST_KINDS[guest?.kind];
+  return p * (kind ? kind.patience : 1);
+}
+
+/**
+ * Score every selling building for this guest and pick the best: taste and the
+ * day's trend pull (tourists chase the trend hardest), a fair price for this
+ * guest's kind pulls (students weigh price double), a long queue pushes away.
+ * Returns a slot index or -1 when nothing is worth queueing for.
  */
 export function chooseStall(state, guest) {
   let best = -1;
@@ -62,9 +114,11 @@ export function chooseStall(state, guest) {
     if (b.queue.length >= QUEUE_MAX) continue;
     let score = 0.5;
     if (b.type === guest.taste) score += 0.5;
-    if (state.trend === b.type) score += 0.35;
-    const fair = willingness(state, b);
-    score += Math.max(-0.6, Math.min(0.4, (fair - b.price) / Math.max(1, fair)));
+    if (state.trend === b.type) score += guest.kind === 'tourist' ? 0.55 : 0.35;
+    if (b.staffRole === 'hawker') score += HAWKER_PULL;
+    const fair = willingnessFor(state, b, guest);
+    const pricePull = Math.max(-0.6, Math.min(0.4, (fair - b.price) / Math.max(1, fair)));
+    score += guest.kind === 'student' ? pricePull * 2 : pricePull;
     score -= b.queue.length * 0.12;
     if (b.stock <= 0) score -= 0.45;
     if (score > bestScore) {
@@ -101,6 +155,8 @@ function nudgeReputation(state, happiness) {
 function giveUp(state, guest) {
   guest.mode = 'leave';
   state.today.lost += 1;
+  const stall = guest.target >= 0 ? state.slots[guest.target] : null;
+  if (stall && BUILDINGS[stall.type].kind === 'sell') stall.todayLost += 1;
   nudgeReputation(state, 0.15);
 }
 
@@ -118,28 +174,49 @@ export function stepCustomers(state, rng, dt) {
       if (b.serveTimer <= 0) {
         const guest = b.serving;
         b.serving = null;
-        const units = guest.vip ? 2 : 1;
+        const units = guest.vip ? 2 : (GUEST_KINDS[guest.kind]?.units ?? 1);
         const paid = b.price * units;
         b.stock -= units;
         state.money += paid;
         state.today.revenue += paid;
         state.today.served += 1;
+        if (state.today.kinds && state.today.kinds[guest.kind] !== undefined) {
+          state.today.kinds[guest.kind] += 1;
+        }
+        b.todayRevenue += paid;
+        b.todayServed += 1;
+        b.lifeRevenue += paid;
+        b.lifeServed += 1;
         let happiness = 0.6;
-        const fair = willingness(state, b);
+        const fair = willingnessFor(state, b, guest);
         if (b.price <= fair) happiness += 0.2;
         else if (b.price > fair * 1.3) happiness -= 0.3;
         happiness -= Math.min(0.3, guest.waited * 0.012);
         if (seatingBeside(state, i)) happiness += 0.1;
+        if (b.staffRole === 'host') happiness += HOST_HAPPINESS_BONUS;
         happiness += 0.05 * (b.level - 1);
         nudgeReputation(state, Math.max(0, Math.min(1, happiness)));
         const c = counterSpot(i);
         state.floaters.push({ x: c.x, y: c.y - 26, text: `+$${paid}`, t: 0, vip: guest.vip });
+        if (guest.critic) {
+          const stars = criticStars(state, b, guest.waited, i);
+          state.critic.stars = stars;
+          state.critic.lastStars = stars;
+          state.critic.stallName = BUILDINGS[b.type].name;
+          state.reputation = Math.max(0.05, Math.min(1,
+            state.reputation + (stars - 3) * 0.06));
+          state.floaters.push({
+            x: c.x, y: c.y - 52, text: `Critic ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}`,
+            t: 0, vip: true,
+          });
+          state.notices.push(`Critic rated ${BUILDINGS[b.type].name} ${stars}/5`);
+        }
         guest.mode = 'leave';
       }
     } else if (b.queue.length > 0 && b.stock > 0) {
       const guest = b.queue.shift();
       // A guest priced far above their willingness may refuse at the counter.
-      if (b.price > willingness(state, b) * 1.5 && rng.chance(0.5)) {
+      if (b.price > willingnessFor(state, b, guest) * 1.5 && rng.chance(0.5)) {
         giveUp(state, guest);
       } else {
         b.serving = guest;
@@ -158,7 +235,7 @@ export function stepCustomers(state, rng, dt) {
       } else {
         guest.target = target;
         guest.mode = 'walk';
-        guest.patience = patienceFor(state, target);
+        guest.patience = patienceFor(state, target, guest) * (guest.critic ? 1.6 : 1);
       }
     } else if (guest.mode === 'walk') {
       const b = state.slots[guest.target];

@@ -4,7 +4,10 @@
 // short game really looks like and the same seed always gives the same frame.
 import { STEP } from './config.js';
 import { SCREEN_PLAY, SCREEN_PROFIT, SCREEN_TITLE } from './render.js';
-import { EVENT_DAY_END, assign, build, hire, nextDay, restock, stepWorld } from './world.js';
+import {
+  EVENT_DAY_END, adjustPrice, assign, build, hire, nextDay, restock, stepWorld,
+  upgrade,
+} from './world.js';
 
 /** Build the showcase market: every building type, staffed and stocked. */
 function buildShowcase(state) {
@@ -15,6 +18,12 @@ function buildShowcase(state) {
     [11, 'dessert'], [13, 'seating'],
   ];
   for (const [index, type] of plan) build(state, index, type);
+  // A market a few good days in has spent on itself: the noodle kitchen is
+  // fully upgraded, the drink cart one level up, and desserts repriced.
+  upgrade(state, 1);
+  upgrade(state, 1);
+  upgrade(state, 2);
+  adjustPrice(state, 3, 2);
   for (let i = 0; i < 4; i += 1) hire(state);
   assign(state, 0, 1);
   assign(state, 1, 7);
@@ -32,6 +41,27 @@ function runFor(world, seconds) {
   for (let i = 0; i < steps; i += 1) stepWorld(world, STEP);
 }
 
+/** Run until the current day settles. */
+function runDay(world) {
+  for (let i = 0; i < 60 * 130; i += 1) {
+    if (stepWorld(world, STEP) & EVENT_DAY_END) break;
+  }
+}
+
+/**
+ * Run a critic night until the reviewer has walked into the lane and a coin is in
+ * the air, so the frame shows the critic mid-review with sales landing around them.
+ */
+function runToCritic(world) {
+  const { state } = world;
+  for (let i = 0; i < 60 * 120; i += 1) {
+    stepWorld(world, STEP);
+    const critic = state.customers.find((g) => g.critic);
+    if (critic && critic.y < 600 && state.floaters.length >= 1) break;
+    if (!state.dayOpen) break;
+  }
+}
+
 /**
  * Stage the named scene in `world` and return the screen and panel state to draw.
  * Any unknown name stages the cover.
@@ -40,7 +70,15 @@ export function stageShot(name, world) {
   const { state } = world;
   buildShowcase(state);
   if (name === 'plot') {
-    runFor(world, 16);
+    // Day 3 is a critic night, staged in the rain: the build menu (all 7 types
+    // with costs) beside a live lane with the reviewer in it, coins landing and
+    // rain streaking over the stalls.
+    runDay(world);
+    nextDay(state, world.rng);
+    runDay(world);
+    nextDay(state, world.rng);
+    state.weather = 'rain'; // staged sky, like the staged starting cash
+    runToCritic(world);
     return { screen: SCREEN_PLAY, ui: { selected: 10, panel: 'build', cursor: 10, message: '', speed: 1 } };
   }
   if (name === 'staff') {
@@ -48,13 +86,12 @@ export function stageShot(name, world) {
     return { screen: SCREEN_PLAY, ui: { selected: 1, panel: 'staff', cursor: 1, message: '', speed: 1 } };
   }
   if (name === 'profit') {
-    // Day 1 builds the showcase; the ledger shown is day 2's pure trading result.
-    for (let i = 0; i < 60 * 130; i += 1) {
-      if (stepWorld(world, STEP) & EVENT_DAY_END) break;
-    }
-    nextDay(state, world.rng);
-    for (let i = 0; i < 60 * 130; i += 1) {
-      if (stepWorld(world, STEP) & EVENT_DAY_END) break;
+    // Day 1 builds the showcase; the ledger shown is day 12's — a critic night
+    // in the Monsoon Season, so the profit page carries a different season
+    // (and sky) from the Lantern-Season cover and plot frames.
+    for (let d = 0; d < 12; d += 1) {
+      runDay(world);
+      if (d < 11) nextDay(state, world.rng);
     }
     return { screen: SCREEN_PROFIT, ui: { selected: -1, panel: 'ledger', cursor: 0, message: '', speed: 1 } };
   }

@@ -1,14 +1,18 @@
 // The whole market in one state object, plus the player's actions on it: build,
 // upgrade, demolish, restock, set prices, hire and assign staff. The day clock runs
 // 17:00 to 23:00; at close the economy settles the day and the profit screen opens.
-// No DOM here — the renderer only reads this state.
+// Each day start also rolls tomorrow's forecast (next event, trend and weather),
+// so today's stock, prices and staffing can be planned against tomorrow's crowd
+// and sky. Weather is rolled with its own day's season weights, so the forecast
+// stays exact across a season turn. No DOM here — the renderer only reads this state.
 import {
-  BUILDINGS, DAY_END_HOUR, DAY_SECONDS, DAY_START_HOUR, DEMOLISH_REFUND,
-  EVENT_IDS, LEVEL_CAPACITY, MAX_LEVEL, MAX_STAFF, PLOT, RESTOCK_BATCH,
-  SHED_CAPACITY_BONUS, START_MONEY, TREND_TYPES, UPGRADE_COST_RATE,
+  BUILDINGS, CRITIC_AT, CRITIC_EVERY, DAY_END_HOUR, DAY_SECONDS, DAY_START_HOUR,
+  DEMOLISH_REFUND, EVENT_IDS, LEVEL_CAPACITY, MAX_LEVEL, MAX_STAFF, PLOT,
+  RESTOCK_BATCH, SEASONS, SHED_CAPACITY_BONUS, STAFF_ROLE_IDS, START_MONEY,
+  TREND_TYPES, UPGRADE_COST_RATE, WEATHERS, WEATHER_IDS, seasonForDay,
 } from './config.js';
-import { attractiveness, countSupport, settleDay } from './economy.js';
-import { BASE_SPAWN_RATE, makeCustomer, stepCustomers } from './customers.js';
+import { attractiveness, countSupport, emptyKindCounts, settleDay } from './economy.js';
+import { BASE_SPAWN_RATE, makeCritic, makeCustomer, stepCustomers } from './customers.js';
 
 /** Event flags a step can return to the main loop. */
 export const EVENT_DAY_END = 1;
@@ -29,8 +33,11 @@ export function createWorld(rng) {
     reputation: 0.5,
     event: 'none',
     trend: 'snack',
+    weather: 'clear',
+    forecast: { event: 'none', trend: 'snack', weather: 'clear' },
+    critic: { tonight: false, arrived: false, stars: 0, lastStars: 0, stallName: '' },
     spawnTimer: 0,
-    today: { revenue: 0, restock: 0, build: 0, served: 0, lost: 0 },
+    today: { revenue: 0, restock: 0, build: 0, served: 0, lost: 0, kinds: emptyKindCounts() },
     totals: { revenue: 0, served: 0, lost: 0 },
     ledger: [],
     lastLedger: null,
@@ -41,14 +48,64 @@ export function createWorld(rng) {
   return { state, rng };
 }
 
-/** Roll the night's event and trend, and open the gates. */
-export function rollDay(state, rng) {
-  state.event = rng.chance(0.55) ? rng.pick(EVENT_IDS.filter((e) => e !== 'none')) : 'none';
-  state.trend = rng.pick(TREND_TYPES);
+/** True on critic nights: every third evening the reviewer walks the lane. */
+export function isCriticNight(state) {
+  return state.day % CRITIC_EVERY === 0;
+}
+
+/** True when tomorrow is a critic night, for the forecast warning. */
+export function forecastIsCriticNight(state) {
+  return (state.day + 1) % CRITIC_EVERY === 0;
+}
+
+/** Roll one night's event and trend dish (the unit the forecast queues ahead). */
+export function rollEventTrend(rng) {
+  const event = rng.chance(0.55) ? rng.pick(EVENT_IDS.filter((e) => e !== 'none')) : 'none';
+  const trend = rng.pick(TREND_TYPES);
+  return { event, trend };
+}
+
+/**
+ * Roll one night's weather with its day's season weights: the Lantern weeks
+ * are mostly clear, the Monsoon rains often, the Festival finish runs hot.
+ */
+export function rollWeather(rng, day = 1) {
+  const weights = SEASONS[seasonForDay(day)].weatherWeights;
+  let roll = rng.next();
+  for (const id of WEATHER_IDS) {
+    roll -= weights[id] ?? 0;
+    if (roll < 0) return id;
+  }
+  return 'clear';
+}
+
+/** Roll a whole night ahead for `day`: event, trend dish and weather together. */
+export function rollNight(rng, day = 1) {
+  return { ...rollEventTrend(rng), weather: rollWeather(rng, day) };
+}
+
+/**
+ * Open the gates for today and roll tomorrow's forecast. With `useForecast` today
+ * is yesterday's forecast come true (the forecast is exact — event, trend and
+ * weather alike); the fresh forecast then queues the night after. Day 1 rolls
+ * both fresh.
+ */
+export function rollDay(state, rng, useForecast = false) {
+  const today = useForecast && state.forecast ? state.forecast : rollNight(rng, state.day);
+  state.event = today.event;
+  state.trend = today.trend;
+  state.weather = today.weather ?? 'clear';
+  state.forecast = rollNight(rng, state.day + 1);
+  state.critic.tonight = isCriticNight(state);
+  state.critic.arrived = false;
+  state.critic.stars = 0;
+  state.critic.stallName = '';
   state.clock = 0;
   state.spawnTimer = 0.4;
   state.dayOpen = true;
-  state.notices.push(`Day ${state.day}: ${state.event === 'none' ? 'a calm evening' : state.event} — trend: ${BUILDINGS[state.trend].name}`);
+  const season = SEASONS[seasonForDay(state.day)];
+  const tomorrowSeason = SEASONS[seasonForDay(state.day + 1)];
+  state.notices.push(`Day ${state.day} (${season.name}): ${WEATHERS[state.weather].name}, ${state.event === 'none' ? 'a calm evening' : state.event} — trend: ${BUILDINGS[state.trend].name}${state.critic.tonight ? ' — critic night' : ''} — tomorrow (${tomorrowSeason.name}): ${WEATHERS[state.forecast.weather].name}, ${state.forecast.event === 'none' ? 'calm' : state.forecast.event}, trend ${BUILDINGS[state.forecast.trend].name}`);
 }
 
 /** Stock capacity of a selling building, shed bonus included. */
@@ -81,7 +138,14 @@ export function build(state, index, type) {
     serving: null,
     serveTimer: 0,
     staffed: false,
+    staffRole: null,
     autoRestock: true,
+    todayRevenue: 0,
+    todayServed: 0,
+    todayLost: 0,
+    todayRestock: 0,
+    lifeRevenue: 0,
+    lifeServed: 0,
   };
   return true;
 }
@@ -115,6 +179,8 @@ export function demolish(state, index) {
     const member = state.staff.find((s) => s.slot === index);
     if (member) member.slot = -1;
   }
+  b.staffed = false;
+  b.staffRole = null;
   state.slots[index] = null;
   return true;
 }
@@ -131,6 +197,7 @@ export function restock(state, index) {
   if (state.money < cost) return false;
   state.money -= cost;
   state.today.restock += cost;
+  b.todayRestock += cost;
   b.stock += units;
   return true;
 }
@@ -143,11 +210,18 @@ export function adjustPrice(state, index, delta) {
   return true;
 }
 
-/** Hire a staff member (wages are settled at day end). */
-export function hire(state) {
+/**
+ * Hire a staff member in one of the three roles (Cook, Host, Hawker; wages are
+ * settled at day end). With no role named the hire rotates Cook, Host, Hawker
+ * so a fresh roster covers all three.
+ */
+export function hire(state, role) {
   if (state.staff.length >= MAX_STAFF) return false;
   const name = STAFF_NAMES[state.staff.length % STAFF_NAMES.length];
-  state.staff.push({ name, slot: -1, hiredDay: state.day });
+  const picked = STAFF_ROLE_IDS.includes(role)
+    ? role
+    : STAFF_ROLE_IDS[state.staff.length % STAFF_ROLE_IDS.length];
+  state.staff.push({ name, role: picked, slot: -1, hiredDay: state.day });
   return true;
 }
 
@@ -155,7 +229,10 @@ export function hire(state) {
 export function fire(state, staffIndex) {
   const member = state.staff[staffIndex];
   if (!member) return false;
-  if (member.slot >= 0 && state.slots[member.slot]) state.slots[member.slot].staffed = false;
+  if (member.slot >= 0 && state.slots[member.slot]) {
+    state.slots[member.slot].staffed = false;
+    state.slots[member.slot].staffRole = null;
+  }
   state.staff.splice(staffIndex, 1);
   return true;
 }
@@ -164,9 +241,15 @@ export function fire(state, staffIndex) {
 export function assign(state, staffIndex, slotIndex) {
   const member = state.staff[staffIndex];
   if (!member) return false;
-  if (member.slot >= 0 && state.slots[member.slot]) state.slots[member.slot].staffed = false;
+  if (member.slot >= 0 && state.slots[member.slot]) {
+    state.slots[member.slot].staffed = false;
+    state.slots[member.slot].staffRole = null;
+  }
   member.slot = slotIndex;
-  if (slotIndex >= 0 && state.slots[slotIndex]) state.slots[slotIndex].staffed = true;
+  if (slotIndex >= 0 && state.slots[slotIndex]) {
+    state.slots[slotIndex].staffed = true;
+    state.slots[slotIndex].staffRole = member.role ?? 'cook';
+  }
   return true;
 }
 
@@ -193,10 +276,10 @@ export function closeDay(state) {
   return state.lastLedger;
 }
 
-/** Start the next day after the profit screen. */
+/** Start the next day after the profit screen: yesterday's forecast arrives. */
 export function nextDay(state, rng) {
   state.day += 1;
-  rollDay(state, rng);
+  rollDay(state, rng, true);
 }
 
 /**
@@ -212,6 +295,13 @@ export function stepWorld(world, dt) {
   if (state.spawnTimer <= 0) {
     state.spawnTimer = 1 / Math.max(0.05, BASE_SPAWN_RATE * attractiveness(state));
     if (state.customers.length < 60) state.customers.push(makeCustomer(state, rng));
+  }
+
+  if (state.critic.tonight && !state.critic.arrived
+    && state.clock >= DAY_SECONDS * CRITIC_AT) {
+    state.critic.arrived = true;
+    state.customers.push(makeCritic(state, rng));
+    state.notices.push('The critic has arrived');
   }
 
   stepCustomers(state, rng, dt);
