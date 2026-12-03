@@ -1,0 +1,229 @@
+// The whole market in one state object, plus the player's actions on it: build,
+// upgrade, demolish, restock, set prices, hire and assign staff. The day clock runs
+// 17:00 to 23:00; at close the economy settles the day and the profit screen opens.
+// No DOM here — the renderer only reads this state.
+import {
+  BUILDINGS, DAY_END_HOUR, DAY_SECONDS, DAY_START_HOUR, DEMOLISH_REFUND,
+  EVENT_IDS, LEVEL_CAPACITY, MAX_LEVEL, MAX_STAFF, PLOT, RESTOCK_BATCH,
+  SHED_CAPACITY_BONUS, START_MONEY, TREND_TYPES, UPGRADE_COST_RATE,
+} from './config.js';
+import { attractiveness, countSupport, settleDay } from './economy.js';
+import { BASE_SPAWN_RATE, makeCustomer, stepCustomers } from './customers.js';
+
+/** Event flags a step can return to the main loop. */
+export const EVENT_DAY_END = 1;
+export const EVENT_BANKRUPT = 2;
+
+const STAFF_NAMES = ['Ayu', 'Bima', 'Citra', 'Dimas', 'Eka', 'Fajar'];
+
+/** A fresh market: empty plot, starting cash, day 1 about to open. */
+export function createWorld(rng) {
+  const state = {
+    money: START_MONEY,
+    day: 1,
+    clock: 0, // seconds into the day, 0..DAY_SECONDS
+    slots: new Array(PLOT.slots).fill(null),
+    customers: [],
+    staff: [],
+    floaters: [],
+    reputation: 0.5,
+    event: 'none',
+    trend: 'snack',
+    spawnTimer: 0,
+    today: { revenue: 0, restock: 0, build: 0, served: 0, lost: 0 },
+    totals: { revenue: 0, served: 0, lost: 0 },
+    ledger: [],
+    lastLedger: null,
+    dayOpen: false,
+    notices: [],
+  };
+  rollDay(state, rng);
+  return { state, rng };
+}
+
+/** Roll the night's event and trend, and open the gates. */
+export function rollDay(state, rng) {
+  state.event = rng.chance(0.55) ? rng.pick(EVENT_IDS.filter((e) => e !== 'none')) : 'none';
+  state.trend = rng.pick(TREND_TYPES);
+  state.clock = 0;
+  state.spawnTimer = 0.4;
+  state.dayOpen = true;
+  state.notices.push(`Day ${state.day}: ${state.event === 'none' ? 'a calm evening' : state.event} — trend: ${BUILDINGS[state.trend].name}`);
+}
+
+/** Stock capacity of a selling building, shed bonus included. */
+export function capacityOf(state, building) {
+  let cap = LEVEL_CAPACITY[building.level - 1];
+  if (countSupport(state, 'shed') > 0) cap += SHED_CAPACITY_BONUS;
+  return cap;
+}
+
+/** Total stock across every selling building (the HUD stock readout). */
+export function totalStock(state) {
+  let n = 0;
+  for (const slot of state.slots) if (slot && BUILDINGS[slot.type].kind === 'sell') n += slot.stock;
+  return n;
+}
+
+/** Build `type` on an empty slot. Returns true when built (and paid for). */
+export function build(state, index, type) {
+  if (state.slots[index]) return false;
+  const spec = BUILDINGS[type];
+  if (!spec || state.money < spec.cost) return false;
+  state.money -= spec.cost;
+  state.today.build += spec.cost;
+  state.slots[index] = {
+    type,
+    level: 1,
+    price: spec.price ?? 0,
+    stock: spec.kind === 'sell' ? 10 : 0,
+    queue: [],
+    serving: null,
+    serveTimer: 0,
+    staffed: false,
+    autoRestock: true,
+  };
+  return true;
+}
+
+/** Upgrade a building one level (faster, more stock room). */
+export function upgrade(state, index) {
+  const b = state.slots[index];
+  if (!b || b.level >= MAX_LEVEL) return false;
+  const cost = Math.round(BUILDINGS[b.type].cost * UPGRADE_COST_RATE[b.level]);
+  if (state.money < cost) return false;
+  state.money -= cost;
+  state.today.build += cost;
+  b.level += 1;
+  return true;
+}
+
+/** The cost of the next upgrade, or null at max level. */
+export function upgradeCost(building) {
+  if (!building || building.level >= MAX_LEVEL) return null;
+  return Math.round(BUILDINGS[building.type].cost * UPGRADE_COST_RATE[building.level]);
+}
+
+/** Demolish a building for a partial refund; its queue walks away. */
+export function demolish(state, index) {
+  const b = state.slots[index];
+  if (!b) return false;
+  state.money += Math.round(BUILDINGS[b.type].cost * DEMOLISH_REFUND);
+  for (const guest of b.queue) guest.mode = 'choose';
+  if (b.serving) b.serving.mode = 'choose';
+  if (b.staffed) {
+    const member = state.staff.find((s) => s.slot === index);
+    if (member) member.slot = -1;
+  }
+  state.slots[index] = null;
+  return true;
+}
+
+/** Buy one batch of stock for a selling building (half price on supplier-sale days). */
+export function restock(state, index) {
+  const b = state.slots[index];
+  if (!b || BUILDINGS[b.type].kind !== 'sell') return false;
+  const room = capacityOf(state, b) - b.stock;
+  if (room <= 0) return false;
+  const units = Math.min(RESTOCK_BATCH, room);
+  let cost = units * BUILDINGS[b.type].stockCost;
+  if (state.event === 'supplier') cost = Math.round(cost / 2);
+  if (state.money < cost) return false;
+  state.money -= cost;
+  state.today.restock += cost;
+  b.stock += units;
+  return true;
+}
+
+/** Nudge a building's price by `delta`, kept inside a sane band. */
+export function adjustPrice(state, index, delta) {
+  const b = state.slots[index];
+  if (!b || BUILDINGS[b.type].kind !== 'sell') return false;
+  b.price = Math.max(1, Math.min(30, b.price + delta));
+  return true;
+}
+
+/** Hire a staff member (wages are settled at day end). */
+export function hire(state) {
+  if (state.staff.length >= MAX_STAFF) return false;
+  const name = STAFF_NAMES[state.staff.length % STAFF_NAMES.length];
+  state.staff.push({ name, slot: -1, hiredDay: state.day });
+  return true;
+}
+
+/** Let a staff member go. */
+export function fire(state, staffIndex) {
+  const member = state.staff[staffIndex];
+  if (!member) return false;
+  if (member.slot >= 0 && state.slots[member.slot]) state.slots[member.slot].staffed = false;
+  state.staff.splice(staffIndex, 1);
+  return true;
+}
+
+/** Assign a staff member to a selling building (or -1 to unassign). */
+export function assign(state, staffIndex, slotIndex) {
+  const member = state.staff[staffIndex];
+  if (!member) return false;
+  if (member.slot >= 0 && state.slots[member.slot]) state.slots[member.slot].staffed = false;
+  member.slot = slotIndex;
+  if (slotIndex >= 0 && state.slots[slotIndex]) state.slots[slotIndex].staffed = true;
+  return true;
+}
+
+/** The in-game clock as "19:42" for the HUD. */
+export function clockLabel(state) {
+  const span = DAY_END_HOUR - DAY_START_HOUR;
+  const hours = DAY_START_HOUR + (state.clock / DAY_SECONDS) * span;
+  const h = Math.floor(hours);
+  const m = Math.floor((hours - h) * 60);
+  return `${h}:${String(m).padStart(2, '0')}`;
+}
+
+/** Close the day: settle the books, send everyone home, ready the profit screen. */
+export function closeDay(state) {
+  state.dayOpen = false;
+  state.customers = [];
+  for (const slot of state.slots) {
+    if (!slot) continue;
+    slot.queue = [];
+    slot.serving = null;
+  }
+  state.floaters = [];
+  state.lastLedger = settleDay(state);
+  return state.lastLedger;
+}
+
+/** Start the next day after the profit screen. */
+export function nextDay(state, rng) {
+  state.day += 1;
+  rollDay(state, rng);
+}
+
+/**
+ * Advance the market by dt seconds: the clock, guest arrivals, the customer sim,
+ * and auto-restock for buildings that opted in. Returns event flags.
+ */
+export function stepWorld(world, dt) {
+  const { state, rng } = world;
+  if (!state.dayOpen) return 0;
+  state.clock += dt;
+
+  state.spawnTimer -= dt;
+  if (state.spawnTimer <= 0) {
+    state.spawnTimer = 1 / Math.max(0.05, BASE_SPAWN_RATE * attractiveness(state));
+    if (state.customers.length < 60) state.customers.push(makeCustomer(state, rng));
+  }
+
+  stepCustomers(state, rng, dt);
+
+  for (let i = 0; i < state.slots.length; i += 1) {
+    const b = state.slots[i];
+    if (b && b.autoRestock && BUILDINGS[b.type].kind === 'sell' && b.stock <= 2) restock(state, i);
+  }
+
+  if (state.clock >= DAY_SECONDS) {
+    closeDay(state);
+    return EVENT_DAY_END | (state.money < 0 ? EVENT_BANKRUPT : 0);
+  }
+  return 0;
+}

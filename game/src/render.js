@@ -1,0 +1,643 @@
+// Everything the player sees, drawn on one canvas: the twilight lane, the plot of
+// buildable slots with seven distinct building silhouettes, guests queueing and
+// paying, the one HUD strip (money, day, clock, reputation, stock), the side panel
+// (build menu, building controls, staff list, ledger), and the title, profit and
+// game-over screens. The panel's buttons are computed here and shared with input,
+// so what is drawn is exactly what can be clicked.
+import {
+  BUILDINGS, BUILDING_IDS, EVENTS, GOAL_DAY, GOAL_NET_WORTH, MAX_STAFF,
+  STAFF_WAGE, VIEW,
+} from './config.js';
+import { netWorth } from './economy.js';
+import { BANNER, HUD, PANEL, PLOT_AREA, slotRect } from './layout.js';
+import { capacityOf, clockLabel, totalStock, upgradeCost } from './world.js';
+
+export const SCREEN_TITLE = 'title';
+export const SCREEN_PLAY = 'play';
+export const SCREEN_PROFIT = 'profit';
+export const SCREEN_PAUSED = 'paused';
+export const SCREEN_OVER = 'over';
+
+const INK = '#f5efe0';
+const DIM = '#c9c2e8';
+const PANEL_BG = 'rgba(24, 18, 46, 0.92)';
+const GOLD = '#f2c14e';
+const GOOD = '#7fb069';
+const BAD = '#e4572e';
+
+/** Create the renderer bound to a canvas. */
+export function createRenderer(canvas) {
+  canvas.width = VIEW.width;
+  canvas.height = VIEW.height;
+  const ctx = canvas.getContext('2d');
+
+  function text(str, x, y, size, colour, align = 'left', weight = 'normal') {
+    ctx.fillStyle = colour;
+    ctx.font = `${weight} ${size}px system-ui, sans-serif`;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(str, x, y);
+  }
+
+  function roundRect(x, y, w, h, r, fill, stroke) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    if (fill) {
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  function drawBackground() {
+    const sky = ctx.createLinearGradient(0, 0, 0, VIEW.height);
+    sky.addColorStop(0, '#241d4d');
+    sky.addColorStop(0.55, '#463a7d');
+    sky.addColorStop(1, '#6d5aa8');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    // String lights across the lane.
+    ctx.strokeStyle = 'rgba(245, 239, 224, 0.25)';
+    ctx.lineWidth = 1.5;
+    for (let row = 0; row < 2; row += 1) {
+      const y0 = 84 + row * 190;
+      ctx.beginPath();
+      ctx.moveTo(PLOT_AREA.x - 10, y0);
+      ctx.quadraticCurveTo(PLOT_AREA.x + PLOT_AREA.w / 2, y0 + 34, PLOT_AREA.x + PLOT_AREA.w + 10, y0);
+      ctx.stroke();
+      for (let i = 0; i <= 14; i += 1) {
+        const t = i / 14;
+        const x = PLOT_AREA.x - 10 + t * (PLOT_AREA.w + 20);
+        const y = y0 + 34 * 2 * t * (1 - t);
+        ctx.fillStyle = i % 2 ? '#ffd97a' : '#ffb26b';
+        ctx.beginPath();
+        ctx.arc(x, y + 5, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Lane floor.
+    ctx.fillStyle = '#3a3168';
+    ctx.fillRect(PLOT_AREA.x - 12, PLOT_AREA.y - 12, PLOT_AREA.w + 24, PLOT_AREA.h + 44);
+    ctx.fillStyle = '#443a78';
+    ctx.fillRect(PLOT_AREA.x - 12, PLOT_AREA.y + PLOT_AREA.h + 4, PLOT_AREA.w + 24, 28);
+    text('— market gate —', PLOT_AREA.x + PLOT_AREA.w / 2, PLOT_AREA.y + PLOT_AREA.h + 24, 13, DIM, 'center');
+  }
+
+  function drawHud(state, ui) {
+    ctx.fillStyle = 'rgba(16, 12, 34, 0.95)';
+    ctx.fillRect(HUD.x, HUD.y, HUD.w, HUD.h);
+    text(`$ ${state.money.toLocaleString('en-US')}`, 20, 37, 24, state.money < 0 ? BAD : GOLD, 'left', 'bold');
+    text(`Day ${state.day} / ${GOAL_DAY}`, 210, 37, 20, INK, 'left', 'bold');
+    text(clockLabel(state), 330, 37, 20, INK, 'left', 'bold');
+    const stars = Math.round(state.reputation * 5);
+    text(`Rep ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}`, 420, 37, 18, GOLD);
+    text(`Stock ${totalStock(state)}`, 570, 37, 18, INK);
+    text(`Worth $${netWorth(state).toLocaleString('en-US')} / $${GOAL_NET_WORTH.toLocaleString('en-US')}`, 680, 37, 18, DIM);
+    for (const b of hudButtons(ui)) {
+      roundRect(b.x, b.y, b.w, b.h, 8, b.active ? '#574b90' : '#2e2760', DIM);
+      text(b.label, b.x + b.w / 2, b.y + 24, 15, INK, 'center', 'bold');
+    }
+  }
+
+  function drawSlotBase(index, ui) {
+    const r = slotRect(index);
+    roundRect(r.x, r.y, r.w, r.h, 10, 'rgba(90, 76, 150, 0.35)', 'rgba(201, 194, 232, 0.4)');
+    if (ui.selected === index) {
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 12);
+      ctx.stroke();
+    }
+    if (ui.cursor === index && ui.selected !== index) {
+      ctx.strokeStyle = 'rgba(245, 239, 224, 0.7)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.roundRect(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 12);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  function drawEmptySlot(index) {
+    const r = slotRect(index);
+    text('+', r.x + r.w / 2, r.y + r.h / 2 + 4, 34, 'rgba(245, 239, 224, 0.55)', 'center', 'bold');
+    text('build here', r.x + r.w / 2, r.y + r.h / 2 + 28, 13, 'rgba(245, 239, 224, 0.55)', 'center');
+  }
+
+  function drawBuildingArt(type, r) {
+    const cx = r.x + r.w / 2;
+    const top = r.y + 14;
+    const ground = r.y + r.h - 34;
+    if (type === 'snack') {
+      // Striped awning stall.
+      ctx.fillStyle = '#8a5a2b';
+      ctx.fillRect(r.x + 18, top + 34, 6, ground - top - 34);
+      ctx.fillRect(r.x + r.w - 24, top + 34, 6, ground - top - 34);
+      for (let i = 0; i < 6; i += 1) {
+        ctx.fillStyle = i % 2 ? '#f5efe0' : '#e4572e';
+        ctx.beginPath();
+        ctx.moveTo(r.x + 8 + i * 22.6, top + 36);
+        ctx.lineTo(r.x + 8 + (i + 1) * 22.6, top + 36);
+        ctx.lineTo(r.x + 8 + (i + 0.5) * 22.6, top + 12);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#6d4420';
+      ctx.fillRect(r.x + 14, ground - 22, r.w - 28, 22);
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(r.x + 26, ground - 30, 30, 8);
+      ctx.fillRect(r.x + 66, ground - 30, 30, 8);
+      ctx.fillRect(r.x + 106, ground - 30, 22, 8);
+    } else if (type === 'noodle') {
+      // Hut with chimney and a steaming pot.
+      ctx.fillStyle = '#7a4a21';
+      ctx.fillRect(r.x + 22, top + 36, r.w - 44, ground - top - 36);
+      ctx.fillStyle = '#4a2c14';
+      ctx.beginPath();
+      ctx.moveTo(r.x + 12, top + 38);
+      ctx.lineTo(cx, top + 6);
+      ctx.lineTo(r.x + r.w - 12, top + 38);
+      ctx.fill();
+      ctx.fillStyle = '#5b5b66';
+      ctx.fillRect(r.x + r.w - 44, top + 2, 12, 26);
+      ctx.fillStyle = 'rgba(245,239,224,0.8)';
+      ctx.beginPath();
+      ctx.arc(r.x + r.w - 38, top - 4, 6, 0, Math.PI * 2);
+      ctx.arc(r.x + r.w - 34, top - 13, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#2e2e38';
+      ctx.beginPath();
+      ctx.ellipse(cx, ground - 16, 26, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f2a541';
+      ctx.beginPath();
+      ctx.ellipse(cx, ground - 18, 22, 7, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (type === 'drink') {
+      // Cart with a big umbrella and bottles.
+      ctx.fillStyle = '#2e86ab';
+      ctx.fillRect(r.x + 26, ground - 44, r.w - 52, 30);
+      ctx.fillStyle = '#1d5a75';
+      ctx.beginPath();
+      ctx.arc(r.x + 44, ground - 8, 10, 0, Math.PI * 2);
+      ctx.arc(r.x + r.w - 44, ground - 8, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#8a5a2b';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(cx, ground - 44);
+      ctx.lineTo(cx, top + 22);
+      ctx.stroke();
+      ctx.fillStyle = '#f2c14e';
+      ctx.beginPath();
+      ctx.moveTo(cx - 58, top + 30);
+      ctx.quadraticCurveTo(cx, top - 4, cx + 58, top + 30);
+      ctx.fill();
+      const bottleColours = ['#e4572e', '#7fb069', '#bc4b8c', '#f2c14e'];
+      for (let i = 0; i < 4; i += 1) {
+        ctx.fillStyle = bottleColours[i];
+        ctx.fillRect(r.x + 38 + i * 20, ground - 58, 9, 14);
+      }
+    } else if (type === 'dessert') {
+      // Pink stand with a cake dome and bunting.
+      ctx.fillStyle = '#bc4b8c';
+      ctx.fillRect(r.x + 20, ground - 40, r.w - 40, 40);
+      ctx.fillStyle = '#f5efe0';
+      ctx.beginPath();
+      ctx.arc(cx, ground - 40, 26, Math.PI, 0);
+      ctx.fill();
+      ctx.fillStyle = '#f7c8d8';
+      ctx.fillRect(cx - 18, ground - 52, 36, 12);
+      ctx.fillStyle = '#e4572e';
+      ctx.beginPath();
+      ctx.arc(cx, ground - 56, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#f5efe0';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(r.x + 14, top + 6);
+      ctx.quadraticCurveTo(cx, top + 26, r.x + r.w - 14, top + 6);
+      ctx.stroke();
+      const flagColours = ['#e4572e', '#f2c14e', '#7fb069', '#2e86ab', '#bc4b8c'];
+      for (let i = 0; i < 5; i += 1) {
+        ctx.fillStyle = flagColours[i];
+        const fx = r.x + 22 + i * 26;
+        ctx.beginPath();
+        ctx.moveTo(fx, top + 10 + Math.sin(i) * 2);
+        ctx.lineTo(fx + 12, top + 10);
+        ctx.lineTo(fx + 6, top + 22);
+        ctx.fill();
+      }
+    } else if (type === 'seating') {
+      // Two tables with umbrellas.
+      for (const dx of [-38, 38]) {
+        ctx.fillStyle = '#7fb069';
+        ctx.beginPath();
+        ctx.moveTo(cx + dx - 30, top + 34);
+        ctx.quadraticCurveTo(cx + dx, top + 8, cx + dx + 30, top + 34);
+        ctx.fill();
+        ctx.fillStyle = '#f5efe0';
+        ctx.beginPath();
+        ctx.ellipse(cx + dx, ground - 26, 24, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#8a5a2b';
+        ctx.fillRect(cx + dx - 3, ground - 26, 6, 24);
+        ctx.fillRect(cx + dx - 34, ground - 18, 12, 12);
+        ctx.fillRect(cx + dx + 22, ground - 18, 12, 12);
+      }
+    } else if (type === 'lantern') {
+      // Poles with a string of glowing lanterns.
+      ctx.fillStyle = '#4a2c14';
+      ctx.fillRect(r.x + 16, top + 10, 6, ground - top - 10);
+      ctx.fillRect(r.x + r.w - 22, top + 10, 6, ground - top - 10);
+      ctx.strokeStyle = '#f5efe0';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(r.x + 19, top + 12);
+      ctx.quadraticCurveTo(cx, top + 40, r.x + r.w - 19, top + 12);
+      ctx.stroke();
+      const lanternColours = ['#ffb26b', '#ffd97a', '#ff8c69', '#ffd97a', '#ffb26b'];
+      for (let i = 0; i < 5; i += 1) {
+        const t = (i + 0.5) / 5;
+        const lx = r.x + 19 + t * (r.w - 38);
+        const ly = top + 12 + 28 * 2 * t * (1 - t) + 8;
+        const glow = ctx.createRadialGradient(lx, ly, 2, lx, ly, 20);
+        glow.addColorStop(0, 'rgba(255, 217, 122, 0.55)');
+        glow.addColorStop(1, 'rgba(255, 217, 122, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 20, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = lanternColours[i];
+        ctx.beginPath();
+        ctx.ellipse(lx, ly, 8, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#8a5a2b';
+      ctx.fillRect(cx - 34, ground - 14, 68, 8);
+    } else if (type === 'shed') {
+      // Store shed with stacked crates.
+      ctx.fillStyle = '#6b6f7a';
+      ctx.fillRect(r.x + 24, top + 30, r.w - 48, ground - top - 30);
+      ctx.fillStyle = '#454a55';
+      ctx.beginPath();
+      ctx.moveTo(r.x + 16, top + 32);
+      ctx.lineTo(r.x + r.w - 16, top + 32);
+      ctx.lineTo(r.x + r.w - 30, top + 14);
+      ctx.lineTo(r.x + 30, top + 14);
+      ctx.fill();
+      ctx.fillStyle = '#8a5a2b';
+      ctx.fillRect(r.x + 34, ground - 26, 26, 26);
+      ctx.fillRect(r.x + 64, ground - 26, 26, 26);
+      ctx.fillRect(r.x + 49, ground - 50, 26, 24);
+      ctx.strokeStyle = '#5d3d1c';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(r.x + 34, ground - 26, 26, 26);
+      ctx.strokeRect(r.x + 64, ground - 26, 26, 26);
+      ctx.strokeRect(r.x + 49, ground - 50, 26, 24);
+    }
+  }
+
+  function drawBuilding(state, index) {
+    const b = state.slots[index];
+    const r = slotRect(index);
+    drawBuildingArt(b.type, r);
+    // Staff member behind the counter.
+    if (b.staffed) {
+      const cx = r.x + r.w / 2;
+      const cy = r.y + r.h - 52;
+      ctx.fillStyle = '#2e86ab';
+      ctx.fillRect(cx - 9, cy, 18, 16);
+      ctx.fillStyle = '#f2c9a0';
+      ctx.beginPath();
+      ctx.arc(cx, cy - 6, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f2c14e';
+      ctx.fillRect(cx - 9, cy - 14, 18, 5);
+    }
+    // Name, level pips, price tag.
+    text(BUILDINGS[b.type].name, r.x + r.w / 2, r.y + r.h - 20, 14, INK, 'center', 'bold');
+    for (let i = 0; i < b.level; i += 1) {
+      ctx.fillStyle = GOLD;
+      ctx.beginPath();
+      ctx.arc(r.x + r.w - 12 - i * 13, r.y + 13, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (BUILDINGS[b.type].kind === 'sell') {
+      roundRect(r.x + 6, r.y + 6, 44, 20, 6, 'rgba(16,12,34,0.85)', null);
+      text(`$${b.price}`, r.x + 28, r.y + 21, 14, GOLD, 'center', 'bold');
+      // Stock bar.
+      const cap = capacityOf(state, b);
+      ctx.fillStyle = 'rgba(16,12,34,0.8)';
+      ctx.fillRect(r.x + 10, r.y + r.h - 12, r.w - 20, 7);
+      ctx.fillStyle = b.stock <= 2 ? BAD : GOOD;
+      ctx.fillRect(r.x + 10, r.y + r.h - 12, (r.w - 20) * Math.min(1, b.stock / cap), 7);
+      text(`${b.stock}`, r.x + r.w - 8, r.y + r.h - 14, 11, DIM, 'right');
+    }
+  }
+
+  function drawCustomers(state) {
+    const sorted = [...state.customers].sort((a, b) => a.y - b.y);
+    for (const g of sorted) {
+      const bobY = Math.sin(g.bob) * 1.6;
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.beginPath();
+      ctx.ellipse(g.x, g.y + 9, 8, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = g.vip ? '#f2c14e' : '#e8e3d5';
+      ctx.beginPath();
+      ctx.arc(g.x, g.y + bobY, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = g.colour;
+      ctx.beginPath();
+      ctx.arc(g.x, g.y + bobY - 3, 8, Math.PI, 0);
+      ctx.fill();
+      ctx.fillRect(g.x - 10, g.y + bobY - 4, 20, 3);
+      if (g.mode === 'queue' && g.waited > g.patience * 0.7) {
+        text('!', g.x, g.y - 16, 14, BAD, 'center', 'bold');
+      }
+    }
+    for (const f of state.floaters) {
+      const rise = f.t * 26;
+      ctx.globalAlpha = Math.max(0, 1 - f.t / 1.1);
+      text(f.text, f.x, f.y - rise, f.vip ? 19 : 16, GOLD, 'center', 'bold');
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawBanner(state, ui) {
+    roundRect(BANNER.x, BANNER.y, BANNER.w, BANNER.h, 10, PANEL_BG, null);
+    const ev = EVENTS[state.event];
+    text(`${ev.name} — ${ev.blurb}`, BANNER.x + 16, BANNER.y + 21, 15, INK, 'left', 'bold');
+    text(`Trend today: ${BUILDINGS[state.trend].name} (guests pay more)`, BANNER.x + 16, BANNER.y + 40, 13, DIM);
+    if (ui.message) text(ui.message, BANNER.x + BANNER.w - 16, BANNER.y + 21, 14, GOLD, 'right', 'bold');
+  }
+
+  function drawPanel(state, ui) {
+    roundRect(PANEL.x, PANEL.y, PANEL.w, PANEL.h, 12, PANEL_BG, 'rgba(201,194,232,0.35)');
+    for (const b of panelButtons(state, ui)) {
+      if (b.kind === 'tab') {
+        roundRect(b.x, b.y, b.w, b.h, 8, b.active ? '#574b90' : '#2e2760', b.active ? GOLD : DIM);
+        text(b.label, b.x + b.w / 2, b.y + 22, 15, INK, 'center', 'bold');
+      } else if (b.kind === 'card') {
+        roundRect(b.x, b.y, b.w, b.h, 10, b.disabled ? 'rgba(46,39,96,0.5)' : '#3a3168', b.disabled ? 'rgba(201,194,232,0.3)' : DIM);
+        text(b.label, b.x + 14, b.y + 24, 17, b.disabled ? DIM : INK, 'left', 'bold');
+        text(b.sub, b.x + 14, b.y + 44, 12.5, DIM);
+        text(b.price, b.x + b.w - 14, b.y + 26, 17, b.disabled ? DIM : GOLD, 'right', 'bold');
+      } else if (b.kind === 'row') {
+        roundRect(b.x, b.y, b.w, b.h, 8, '#3a3168', DIM);
+        text(b.label, b.x + 12, b.y + 21, 14, INK);
+        text(b.price ?? '', b.x + b.w - 12, b.y + 21, 14, GOLD, 'right', 'bold');
+      } else {
+        roundRect(b.x, b.y, b.w, b.h, 8, b.disabled ? 'rgba(46,39,96,0.5)' : '#574b90', DIM);
+        text(b.label, b.x + b.w / 2, b.y + 23, 15, b.disabled ? DIM : INK, 'center', 'bold');
+      }
+    }
+    if (ui.panel === 'building' && ui.selected >= 0 && state.slots[ui.selected]) {
+      drawBuildingDetails(state, ui);
+    } else if (ui.panel === 'staff') {
+      drawStaffDetails(state, ui);
+    } else if (ui.panel === 'ledger') {
+      drawLedgerDetails(state);
+    } else if (ui.selected < 0) {
+      text('Click a plot slot to build.', PANEL.x + 16, PANEL.y + 120, 16, INK);
+      text('Keys 1-7 build, arrows move,', PANEL.x + 16, PANEL.y + 144, 14, DIM);
+      text('Space pauses, F speeds up.', PANEL.x + 16, PANEL.y + 164, 14, DIM);
+    }
+  }
+
+  function drawBuildingDetails(state, ui) {
+    const b = state.slots[ui.selected];
+    const spec = BUILDINGS[b.type];
+    let y = PANEL.y + 92;
+    text(`${spec.name} — Lv ${b.level}`, PANEL.x + 16, y, 19, INK, 'left', 'bold');
+    y += 22;
+    text(spec.blurb, PANEL.x + 16, y, 13, DIM);
+    y += 26;
+    if (spec.kind === 'sell') {
+      text(`Price $${b.price}   Stock ${b.stock}/${capacityOf(state, b)}`, PANEL.x + 16, y, 16, INK);
+      y += 24;
+      text(`Queue ${b.queue.length}   ${b.staffed ? 'Staffed (fast)' : 'Unstaffed'}`, PANEL.x + 16, y, 15, DIM);
+      y += 24;
+      text(`Auto-restock ${b.autoRestock ? 'ON' : 'OFF'}`, PANEL.x + 16, y, 15, DIM);
+    } else {
+      text('Support building — no sales,', PANEL.x + 16, y, 15, DIM);
+      y += 22;
+      text('it lifts the stalls around it.', PANEL.x + 16, y, 15, DIM);
+    }
+  }
+
+  function drawStaffDetails(state, ui) {
+    let y = PANEL.y + 92;
+    text(`Staff ${state.staff.length}/${MAX_STAFF} — $${STAFF_WAGE}/day each`, PANEL.x + 16, y, 17, INK, 'left', 'bold');
+    y += 24;
+    text('Assigned staff serve 38% faster.', PANEL.x + 16, y, 13, DIM);
+    if (state.staff.length === 0) {
+      text('No staff yet — hire below.', PANEL.x + 16, y + 34, 15, DIM);
+    }
+    void ui;
+  }
+
+  function drawLedgerDetails(state) {
+    let y = PANEL.y + 92;
+    text('Today so far', PANEL.x + 16, y, 18, INK, 'left', 'bold');
+    y += 26;
+    const rows = [
+      ['Revenue', `$${Math.round(state.today.revenue)}`],
+      ['Restock', `-$${Math.round(state.today.restock)}`],
+      ['Building', `-$${Math.round(state.today.build)}`],
+      ['Served / lost', `${state.today.served} / ${state.today.lost}`],
+      ['Cash', `$${state.money.toLocaleString('en-US')}`],
+      ['Net worth', `$${netWorth(state).toLocaleString('en-US')}`],
+    ];
+    for (const [k, v] of rows) {
+      text(k, PANEL.x + 16, y, 15, DIM);
+      text(v, PANEL.x + PANEL.w - 16, y, 15, INK, 'right', 'bold');
+      y += 22;
+    }
+    y += 10;
+    text('Past days', PANEL.x + 16, y, 16, INK, 'left', 'bold');
+    y += 24;
+    for (const l of state.ledger.slice(-6)) {
+      text(`Day ${l.day}`, PANEL.x + 16, y, 14, DIM);
+      text(`${l.net >= 0 ? '+' : ''}$${l.net}`, PANEL.x + PANEL.w - 16, y, 14, l.net >= 0 ? GOOD : BAD, 'right', 'bold');
+      y += 20;
+    }
+    if (state.ledger.length === 0) text('No settled days yet.', PANEL.x + 16, y, 14, DIM);
+  }
+
+  function drawTitle(state) {
+    ctx.fillStyle = 'rgba(16, 12, 34, 0.55)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    const w = 760;
+    const h = 330;
+    const x = (VIEW.width - w) / 2;
+    const y = 150;
+    roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.95)', GOLD);
+    text('SENJA MARKET TYCOON', VIEW.width / 2, y + 78, 52, GOLD, 'center', 'bold');
+    text('Build a twilight night market, stall by stall.', VIEW.width / 2, y + 116, 20, INK, 'center');
+    text('7 building types · 3 upgrade levels · 5 nightly events', VIEW.width / 2, y + 158, 17, DIM, 'center');
+    text('hire up to 6 staff · set prices · daily profit ledger', VIEW.width / 2, y + 182, 17, DIM, 'center');
+    text(`Goal: net worth $${GOAL_NET_WORTH.toLocaleString('en-US')} by Day ${GOAL_DAY} — go broke and the lane closes.`, VIEW.width / 2, y + 222, 16, INK, 'center');
+    text('Mouse: click slots and panels. Keys: 1-7 build · arrows move · Space pause · F speed', VIEW.width / 2, y + 250, 14, DIM, 'center');
+    text('Click or press Space to open the market', VIEW.width / 2, y + 296, 19, GOLD, 'center', 'bold');
+    void state;
+  }
+
+  function drawProfit(state) {
+    ctx.fillStyle = 'rgba(16, 12, 34, 0.6)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    const l = state.lastLedger;
+    if (!l) return;
+    const w = 600;
+    const h = 470;
+    const x = (VIEW.width - w) / 2;
+    const y = 110;
+    roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.97)', GOLD);
+    text(`Day ${l.day} — Profit Ledger`, VIEW.width / 2, y + 52, 30, GOLD, 'center', 'bold');
+    const rows = [
+      ['Revenue', `+$${l.revenue.toLocaleString('en-US')}`],
+      ['Restock costs', `-$${l.restock.toLocaleString('en-US')}`],
+      ['Building & upgrades', `-$${l.build.toLocaleString('en-US')}`],
+      ['Staff wages', `-$${l.wages.toLocaleString('en-US')}`],
+      ['Rent', `-$${l.rent.toLocaleString('en-US')}`],
+      ['Stock spoiled overnight', `${l.spoiled} units`],
+      ['Guests served / lost', `${l.served} / ${l.lost}`],
+    ];
+    let ry = y + 96;
+    for (const [k, v] of rows) {
+      text(k, x + 48, ry, 18, DIM);
+      text(v, x + w - 48, ry, 18, INK, 'right', 'bold');
+      ry += 32;
+    }
+    ctx.strokeStyle = DIM;
+    ctx.beginPath();
+    ctx.moveTo(x + 48, ry - 8);
+    ctx.lineTo(x + w - 48, ry - 8);
+    ctx.stroke();
+    text('Net profit', x + 48, ry + 26, 22, INK, 'left', 'bold');
+    text(`${l.net >= 0 ? '+' : ''}$${l.net.toLocaleString('en-US')}`, x + w - 48, ry + 26, 26, l.net >= 0 ? GOOD : BAD, 'right', 'bold');
+    ry += 62;
+    text(`Cash $${state.money.toLocaleString('en-US')} · Net worth $${netWorth(state).toLocaleString('en-US')} / $${GOAL_NET_WORTH.toLocaleString('en-US')}`, VIEW.width / 2, ry, 17, DIM, 'center');
+    text('Click or press Space for the next day', VIEW.width / 2, y + h - 34, 18, GOLD, 'center', 'bold');
+  }
+
+  function drawOver(state, ui) {
+    ctx.fillStyle = 'rgba(16, 12, 34, 0.72)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    const w = 680;
+    const h = 300;
+    const x = (VIEW.width - w) / 2;
+    const y = 190;
+    roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.97)', GOLD);
+    text(ui.overTitle ?? 'Game over', VIEW.width / 2, y + 76, 40, GOLD, 'center', 'bold');
+    text(ui.overText ?? '', VIEW.width / 2, y + 120, 18, INK, 'center');
+    text(`Days traded ${state.ledger.length} · Guests served ${state.totals.served} · Revenue $${state.totals.revenue.toLocaleString('en-US')}`, VIEW.width / 2, y + 162, 16, DIM, 'center');
+    text(`Final net worth $${netWorth(state).toLocaleString('en-US')}`, VIEW.width / 2, y + 190, 18, INK, 'center', 'bold');
+    text('Click or press Space to play again', VIEW.width / 2, y + 248, 18, GOLD, 'center', 'bold');
+  }
+
+  function drawPaused() {
+    ctx.fillStyle = 'rgba(16, 12, 34, 0.5)';
+    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    text('PAUSED', VIEW.width / 2, VIEW.height / 2, 44, INK, 'center', 'bold');
+    text('Space to resume', VIEW.width / 2, VIEW.height / 2 + 36, 18, DIM, 'center');
+  }
+
+  /** Paint one frame of `state` on `screen` with panel state `ui`. */
+  function draw(state, screen, ui) {
+    drawBackground();
+    for (let i = 0; i < state.slots.length; i += 1) {
+      drawSlotBase(i, ui);
+      if (state.slots[i]) drawBuilding(state, i);
+      else drawEmptySlot(i);
+    }
+    drawCustomers(state);
+    drawHud(state, ui);
+    drawPanel(state, ui);
+    drawBanner(state, ui);
+    if (screen === SCREEN_TITLE) drawTitle(state);
+    else if (screen === SCREEN_PROFIT) drawProfit(state);
+    else if (screen === SCREEN_PAUSED) drawPaused();
+    else if (screen === SCREEN_OVER) drawOver(state, ui);
+  }
+
+  return { draw };
+}
+
+/** The three HUD buttons (pause, speed, end day). */
+export function hudButtons(ui) {
+  return [
+    { id: 'pause', x: 1010, y: 10, w: 78, h: 36, label: 'Pause', active: false },
+    { id: 'speed', x: 1096, y: 10, w: 78, h: 36, label: `Speed ${ui.speed ?? 1}x`, active: (ui.speed ?? 1) > 1 },
+    { id: 'endday', x: 1182, y: 10, w: 84, h: 36, label: 'End Day', active: false },
+  ];
+}
+
+/**
+ * Every clickable rectangle of the side panel for the current ui state: tabs on top,
+ * then the build cards, building controls, staff rows or nothing for the ledger.
+ * Input hit-tests this same list.
+ */
+export function panelButtons(state, ui) {
+  const buttons = [];
+  const tabY = PANEL.y + 12;
+  const tabW = (PANEL.w - 32) / 3;
+  const contextLabel = ui.selected >= 0 && state.slots[ui.selected] ? 'Building' : 'Build';
+  buttons.push({ id: 'tab:context', kind: 'tab', x: PANEL.x + 12, y: tabY, w: tabW, h: 34, label: contextLabel, active: ui.panel === 'build' || ui.panel === 'building' });
+  buttons.push({ id: 'tab:staff', kind: 'tab', x: PANEL.x + 16 + tabW, y: tabY, w: tabW, h: 34, label: 'Staff', active: ui.panel === 'staff' });
+  buttons.push({ id: 'tab:ledger', kind: 'tab', x: PANEL.x + 20 + tabW * 2, y: tabY, w: tabW, h: 34, label: 'Ledger', active: ui.panel === 'ledger' });
+
+  if (ui.panel === 'build' && ui.selected >= 0 && !state.slots[ui.selected]) {
+    let y = PANEL.y + 58;
+    for (const id of BUILDING_IDS) {
+      const spec = BUILDINGS[id];
+      buttons.push({
+        id: `build:${id}`, kind: 'card',
+        x: PANEL.x + 12, y, w: PANEL.w - 24, h: 56,
+        label: spec.name, sub: spec.blurb, price: `$${spec.cost}`,
+        disabled: state.money < spec.cost,
+      });
+      y += 62;
+    }
+  } else if (ui.panel === 'building' && ui.selected >= 0 && state.slots[ui.selected]) {
+    const b = state.slots[ui.selected];
+    const spec = BUILDINGS[b.type];
+    let y = PANEL.y + 210;
+    if (spec.kind === 'sell') {
+      buttons.push({ id: 'price-', kind: 'btn', x: PANEL.x + 12, y, w: 110, h: 36, label: 'Price −$1' });
+      buttons.push({ id: 'price+', kind: 'btn', x: PANEL.x + 130, y, w: 110, h: 36, label: 'Price +$1' });
+      buttons.push({ id: 'restock', kind: 'btn', x: PANEL.x + 248, y, w: 124, h: 36, label: 'Restock +10' });
+      y += 46;
+      buttons.push({ id: 'autorestock', kind: 'btn', x: PANEL.x + 12, y, w: 228, h: 36, label: `Auto-restock: ${b.autoRestock ? 'ON' : 'OFF'}` });
+      y += 46;
+    }
+    const up = upgradeCost(b);
+    buttons.push({
+      id: 'upgrade', kind: 'btn', x: PANEL.x + 12, y, w: 228, h: 36,
+      label: up === null ? 'Max level' : `Upgrade $${up}`, disabled: up === null || state.money < up,
+    });
+    buttons.push({ id: 'demolish', kind: 'btn', x: PANEL.x + 248, y, w: 124, h: 36, label: 'Demolish' });
+  } else if (ui.panel === 'staff') {
+    let y = PANEL.y + 140;
+    state.staff.forEach((member, i) => {
+      const where = member.slot >= 0 && state.slots[member.slot]
+        ? BUILDINGS[state.slots[member.slot].type].name
+        : 'unassigned';
+      buttons.push({ id: `assign:${i}`, kind: 'row', x: PANEL.x + 12, y, w: PANEL.w - 24, h: 32, label: `${member.name} → ${where}`, price: 'assign' });
+      y += 38;
+      buttons.push({ id: `fire:${i}`, kind: 'btn', x: PANEL.x + 12, y, w: 120, h: 30, label: `Fire ${member.name}` });
+      y += 38;
+    });
+    buttons.push({
+      id: 'hire', kind: 'btn', x: PANEL.x + 12, y: PANEL.y + PANEL.h - 52, w: PANEL.w - 24, h: 40,
+      label: `Hire staff ($${STAFF_WAGE}/day)`, disabled: state.staff.length >= MAX_STAFF,
+    });
+  }
+  return buttons;
+}
