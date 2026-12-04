@@ -1,19 +1,25 @@
 // The whole market in one state object, plus the player's actions on it: build,
-// upgrade, demolish, restock, set prices, hire and assign staff. The day clock runs
+// upgrade, demolish, restock, set prices, hire and assign staff, pick tonight's
+// edict and the season's supplier contract. The day clock runs
 // 17:00 to 23:00; at close the economy settles the day and the profit screen opens.
-// Each day start also rolls tomorrow's forecast (next event, trend, weather and
-// the rival cart's dish and price), so today's stock, prices and staffing can be
-// planned against tomorrow's crowd, sky and undercut. Weather is rolled with its
-// own day's season weights, so the forecast stays exact across a season turn.
+// Each day start also rolls the forecast outlook ahead (tomorrow in full, plus
+// the four nights after it: event, trend, weather and the rival cart's dish and
+// price), so today's stock, prices and staffing can be planned against the
+// coming week's crowds, skies and undercuts. Weather is rolled with its own
+// day's season weights, so the outlook stays exact across a season turn.
 // No DOM here — the renderer only reads this state.
 import {
-  BUILDINGS, CRITIC_AT, CRITIC_EVERY, DAY_END_HOUR, DAY_SECONDS, DAY_START_HOUR,
-  DEMOLISH_REFUND, EVENT_IDS, LEVEL_CAPACITY, MAX_LEVEL, MAX_STAFF, PLOT,
+  BUILDINGS, CONTRACT_IDS, CRITIC_AT, CRITIC_EVERY, DAY_END_HOUR, DAY_SECONDS,
+  DAY_START_HOUR,
+  DEMOLISH_REFUND, EVENT_IDS, LEVEL_CAPACITY, LOAN_AMOUNT, MAX_LEVEL, MAX_STAFF, OUTLOOK_NIGHTS, PLOT,
   RESTOCK_BATCH, RIVAL_FROM_DAY, RIVAL_PRICE_MIN_FACTOR, RIVAL_PRICE_SPAN,
   SEASONS, SHED_CAPACITY_BONUS, STAFF_ROLE_IDS, START_MONEY,
   TREND_TYPES, UPGRADE_COST_RATE, WEATHERS, WEATHER_IDS, seasonForDay,
 } from './config.js';
-import { attractiveness, countSupport, emptyKindCounts, settleDay } from './economy.js';
+import {
+  attractiveness, contractOf, countSupport, edictOf, edictOffersForDay,
+  emptyKindCounts, settleDay,
+} from './economy.js';
 import { BASE_SPAWN_RATE, makeCritic, makeCustomer, stepCustomers } from './customers.js';
 
 /** Event flags a step can return to the main loop. */
@@ -37,7 +43,12 @@ export function createWorld(rng) {
     trend: 'snack',
     weather: 'clear',
     rival: null,
+    edict: null,
+    contract: null,
+    contractSeason: null,
+    loan: 0, // bank loan outstanding; interest settles nightly (economy.js)
     forecast: { event: 'none', trend: 'snack', weather: 'clear', rival: null },
+    outlook: [], // the nights after tomorrow, rolled ahead (day+2 .. day+OUTLOOK_NIGHTS)
     critic: { tonight: false, arrived: false, stars: 0, lastStars: 0, stallName: '' },
     spawnTimer: 0,
     today: { revenue: 0, tips: 0, restock: 0, build: 0, served: 0, lost: 0, kinds: emptyKindCounts(), rivalLost: 0, rivalLostValue: 0 },
@@ -102,10 +113,11 @@ export function rollNight(rng, day = 1) {
 }
 
 /**
- * Open the gates for today and roll tomorrow's forecast. With `useForecast` today
- * is yesterday's forecast come true (the forecast is exact — event, trend and
- * weather alike); the fresh forecast then queues the night after. Day 1 rolls
- * both fresh.
+ * Open the gates for today and roll the forecast outlook ahead. With
+ * `useForecast` today is yesterday's forecast come true (the outlook is exact —
+ * event, trend, weather and rival alike); tomorrow then steps up from the
+ * outlook queue and a fresh night rolls in at the far end. Day 1 rolls today,
+ * tomorrow and the whole outlook fresh.
  */
 export function rollDay(state, rng, useForecast = false) {
   const today = useForecast && state.forecast ? state.forecast : rollNight(rng, state.day);
@@ -113,7 +125,15 @@ export function rollDay(state, rng, useForecast = false) {
   state.trend = today.trend;
   state.weather = today.weather ?? 'clear';
   state.rival = today.rival ?? null;
-  state.forecast = rollNight(rng, state.day + 1);
+  if (useForecast && state.outlook && state.outlook.length > 0) {
+    state.forecast = state.outlook.shift();
+    state.outlook.push(rollNight(rng, state.day + OUTLOOK_NIGHTS));
+  } else {
+    state.forecast = rollNight(rng, state.day + 1);
+    state.outlook = [];
+    for (let d = 2; d <= OUTLOOK_NIGHTS; d += 1) state.outlook.push(rollNight(rng, state.day + d));
+  }
+  state.edict = null; // a fresh morning: yesterday's edict lapses, pick anew
   state.critic.tonight = isCriticNight(state);
   state.critic.arrived = false;
   state.critic.stars = 0;
@@ -126,6 +146,73 @@ export function rollDay(state, rng, useForecast = false) {
   const rivalNote = state.rival ? ` — rival sells ${BUILDINGS[state.rival.type].name} at $${state.rival.price}` : '';
   const rivalTomorrow = state.forecast.rival ? `, rival ${BUILDINGS[state.forecast.rival.type].name} $${state.forecast.rival.price}` : '';
   state.notices.push(`Day ${state.day} (${season.name}): ${WEATHERS[state.weather].name}, ${state.event === 'none' ? 'a calm evening' : state.event} — trend: ${BUILDINGS[state.trend].name}${state.critic.tonight ? ' — critic night' : ''}${rivalNote} — tomorrow (${tomorrowSeason.name}): ${WEATHERS[state.forecast.weather].name}, ${state.forecast.event === 'none' ? 'calm' : state.forecast.event}, trend ${BUILDINGS[state.forecast.trend].name}${rivalTomorrow}`);
+}
+
+/**
+ * Set tonight's edict: one of today's three offers, or null for none. Returns
+ * false for an edict not on offer today (the offers rotate by day, so the
+ * choice is made against tonight's forecast, not once for the whole run).
+ */
+export function setEdict(state, id) {
+  if (id === null || id === undefined) {
+    state.edict = null;
+    return true;
+  }
+  if (!edictOffersForDay(state.day).some((e) => e.id === id)) return false;
+  state.edict = id;
+  return true;
+}
+
+/** Cycle tonight's edict: none, then each of today's offers in turn, then none. */
+export function cycleEdict(state) {
+  const options = [null, ...edictOffersForDay(state.day).map((e) => e.id)];
+  const at = options.indexOf(state.edict ?? null);
+  state.edict = options[(at + 1) % options.length];
+  return state.edict;
+}
+
+/**
+ * Sign this season's supplier contract: one of the three deals, or null for
+ * spot prices. The deal runs until the season turns (contractOf lapses it
+ * there), so the pick commits the season ahead, not just tonight. Returns
+ * false for an unknown contract id.
+ */
+export function setContract(state, id) {
+  if (id === null || id === undefined) {
+    state.contract = null;
+    state.contractSeason = null;
+    return true;
+  }
+  if (!CONTRACT_IDS.includes(id)) return false;
+  state.contract = id;
+  state.contractSeason = seasonForDay(state.day);
+  return true;
+}
+
+/** Cycle the season contract: none, then each deal in turn, then none. */
+export function cycleContract(state) {
+  const options = [null, ...CONTRACT_IDS];
+  const current = contractOf(state).id ?? null;
+  const at = options.indexOf(current);
+  return setContract(state, options[(at + 1) % options.length]) ? state.contract : null;
+}
+
+/**
+ * Bank loan (L key): borrow LOAN_AMOUNT once, or repay it in full when the
+ * till covers it. Interest settles every night in settleDay and net worth
+ * counts the debt, so borrowed cash can build early but never fakes the goal.
+ * Returns 'borrowed', 'repaid', or false when repayment is not yet affordable.
+ */
+export function toggleLoan(state) {
+  if (!state.loan) {
+    state.loan = LOAN_AMOUNT;
+    state.money += LOAN_AMOUNT;
+    return 'borrowed';
+  }
+  if (state.money < state.loan) return false;
+  state.money -= state.loan;
+  state.loan = 0;
+  return 'repaid';
 }
 
 /** Stock capacity of a selling building, shed bonus included. */
@@ -207,7 +294,7 @@ export function demolish(state, index) {
   return true;
 }
 
-/** Buy one batch of stock for a selling building (half price on supplier-sale days). */
+/** Buy one batch of stock for a selling building (half price on supplier-sale days, adjusted by tonight's edict and the season contract). */
 export function restock(state, index) {
   const b = state.slots[index];
   if (!b || BUILDINGS[b.type].kind !== 'sell') return false;
@@ -216,6 +303,7 @@ export function restock(state, index) {
   const units = Math.min(RESTOCK_BATCH, room);
   let cost = units * BUILDINGS[b.type].stockCost;
   if (state.event === 'supplier') cost = Math.round(cost / 2);
+  cost = Math.round(cost * edictOf(state).restock * contractOf(state).restock);
   if (state.money < cost) return false;
   state.money -= cost;
   state.today.restock += cost;

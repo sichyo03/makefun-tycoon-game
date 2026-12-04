@@ -3,27 +3,31 @@
 // wind-blown leaves), the plot of buildable slots with ten distinct
 // building silhouettes, each stall's takings today (bills plus guest tips)
 // and gold links joining neighbour synergy pairs, the four guest kinds
-// queueing and paying at their own sizes (happy guests tip on the coin
-// floater; some defect to the rival cart at the gate strip when it undercuts),
-// the one HUD strip (money, day, clock, reputation, stock), the
-// side panel (build menu, building controls with per-stall P&L, synergy
-// pairs and the rival's price, staff list, ledger with tomorrow's forecast),
+// queueing and paying at their own sizes in kind colours (happy guests tip
+// on the coin floater and a gold coin flies to the money counter; some
+// defect to the rival cart at the gate strip when it undercuts),
+// the one HUD strip (money, day, clock, reputation, stock, sound mute), the
+// side panel (build menu, building controls with per-stall P&L, the
+// fair-price guide, synergy pairs and the rival's price, staff list,
+// ledger with tomorrow's forecast, tonight's edict and the season contract),
 // the banner (tonight's season, weather and event, trend, critic, rival and
 // tomorrow's forecast), and the title, profit (guest tips, the day's star
 // rating, best stall, avoidable loss, tonight's crowd, synergy pairs, the
-// rival's take, the season) and game-over screens.
+// rival's take, the campaign medals, tonight's edict, the season contract,
+// the season) and game-over screens.
 // The panel's buttons are computed here and shared with input, so what is
 // drawn is exactly what can be clicked.
 import {
-  BUILDINGS, BUILDING_IDS, EVENTS, GOAL_DAY, GOAL_NET_WORTH, GUEST_KINDS,
+  BUILDINGS, BUILDING_IDS, EVENTS, GOAL_DAY, GOAL_NET_WORTH, GUEST_KINDS, GUEST_KIND_IDS,
   MAX_STAFF, RIVAL_NAME, SEASONS, STAFF_ROLES, SYNERGY_WILLINGNESS, VIEW,
   WEATHERS, seasonForDay,
 } from './config.js';
 import {
-  activeSynergies, bestStall, crowdMix, dayStars, netWorth, seasonOf,
-  staffRolesSummary, synergyPairsAt, tomorrowForecast,
+  activeSynergies, bestStall, contractOf, contractSummary, crowdMix, dayStars,
+  edictOf, edictSummary, loanSummary, medalSummary, netWorth, outlookForecast, priceGuide,
+  seasonOf, staffRolesSummary, synergyPairsAt, tomorrowForecast,
 } from './economy.js';
-import { BANNER, HUD, PANEL, PLOT_AREA, slotCentre, slotRect } from './layout.js';
+import { BANNER, HUD, PANEL, PLOT_AREA, RIVAL_PITCH, slotCentre, slotRect } from './layout.js';
 import { capacityOf, clockLabel, totalStock, upgradeCost } from './world.js';
 
 export const SCREEN_TITLE = 'title';
@@ -510,11 +514,29 @@ export function createRenderer(canvas) {
   function drawRival(state) {
     const rival = state.rival;
     if (!rival) return;
+    const dish = BUILDINGS[rival.type].name.split(' ')[0];
+    // The cart itself, parked at its pitch on the gate strip: a red canopy,
+    // body and wheels, so a defector walks to a cart you can see, not a badge.
+    const px = RIVAL_PITCH.x;
+    ctx.fillStyle = BAD;
+    ctx.beginPath();
+    ctx.moveTo(px + 6, 630);
+    ctx.lineTo(px + 94, 612);
+    ctx.lineTo(px + 182, 630);
+    ctx.closePath();
+    ctx.fill();
+    roundRect(px + 14, 630, 160, 20, 5, 'rgba(58, 20, 20, 0.95)', BAD);
+    text(`${dish} $${rival.price}`, px + 94, 645, 13, '#ffb3a0', 'center', 'bold');
+    ctx.fillStyle = '#241d4d';
+    for (const wx of [px + 36, px + 152]) {
+      ctx.beginPath();
+      ctx.arc(wx, 653, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
     const w = 188;
     const x = BANNER.x + BANNER.w - w - 8;
     const y = BANNER.y + 7;
     roundRect(x, y, w, 34, 8, 'rgba(58, 20, 20, 0.95)', BAD);
-    const dish = BUILDINGS[rival.type].name.split(' ')[0];
     text(`${RIVAL_NAME}: ${dish} $${rival.price}`, x + w / 2, y + 15, 14, '#ffb3a0', 'center', 'bold');
     const taken = state.today.rivalLost ?? 0;
     text(taken > 0 ? `took ${taken} guests today` : 'nobody defected yet', x + w / 2, y + 29, 11, '#ffb3a0', 'center');
@@ -525,29 +547,44 @@ export function createRenderer(canvas) {
     for (const g of sorted) {
       const bobY = Math.sin(g.bob) * 1.6;
       // Each kind walks at its own size: families largest (with a child in
-      // tow), students smallest; the critic towers over all of them.
-      const r = g.critic ? 13 : (GUEST_KINDS[g.kind]?.size ?? 9);
-      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      // tow), students smallest; the critic towers over all of them. The
+      // kind colour fills hat and shirt so the crowd reads at a glance.
+      const r = g.critic ? 17 : (GUEST_KINDS[g.kind]?.size ?? 12);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
       ctx.beginPath();
-      ctx.ellipse(g.x, g.y + r + 1, r, 3, 0, 0, Math.PI * 2);
+      ctx.ellipse(g.x, g.y + r + 1, r, 4, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = g.vip ? '#f2c14e' : '#e8e3d5';
       ctx.beginPath();
       ctx.arc(g.x, g.y + bobY, r, 0, Math.PI * 2);
       ctx.fill();
+      if (!g.vip) {
+        ctx.fillStyle = g.colour;
+        ctx.beginPath();
+        ctx.arc(g.x, g.y + bobY + 2, r - 1, 0, Math.PI);
+        ctx.fill();
+      }
       ctx.fillStyle = g.colour;
       ctx.beginPath();
       ctx.arc(g.x, g.y + bobY - 3, r, Math.PI, 0);
       ctx.fill();
       ctx.fillRect(g.x - r - 2, g.y + bobY - 4, (r + 2) * 2, 3);
+      ctx.strokeStyle = 'rgba(16,12,34,0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(g.x, g.y + bobY, r, 0, Math.PI * 2);
+      ctx.stroke();
       if (g.kind === 'family' && !g.critic) {
         ctx.fillStyle = '#e8e3d5';
         ctx.beginPath();
-        ctx.arc(g.x + r + 5, g.y + bobY + 4, 5, 0, Math.PI * 2);
+        ctx.arc(g.x + r + 6, g.y + bobY + 5, 7, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = g.colour;
         ctx.beginPath();
-        ctx.arc(g.x + r + 5, g.y + bobY + 2, 5, Math.PI, 0);
+        ctx.arc(g.x + r + 6, g.y + bobY + 3, 7, Math.PI, 0);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(g.x + r + 6, g.y + bobY + 6, 6, 0, Math.PI);
         ctx.fill();
       }
       if (g.critic) {
@@ -556,17 +593,32 @@ export function createRenderer(canvas) {
         ctx.beginPath();
         ctx.arc(g.x, g.y + bobY, r + 3, 0, Math.PI * 2);
         ctx.stroke();
-        text('★ CRITIC', g.x, g.y - 24, 13, GOLD, 'center', 'bold');
+        text('★ CRITIC', g.x, g.y - r - 10, 14, GOLD, 'center', 'bold');
       }
       if (g.mode === 'queue' && g.waited > g.patience * 0.7) {
-        text('!', g.x, g.y - r - 8, 14, BAD, 'center', 'bold');
+        text('!', g.x, g.y - r - 8, 15, BAD, 'center', 'bold');
       }
     }
     for (const f of state.floaters) {
       const rise = f.t * 26;
       ctx.globalAlpha = Math.max(0, 1 - f.t / 1.1);
-      text(f.text, f.x, f.y - rise, f.vip ? 19 : 16, GOLD, 'center', 'bold');
+      text(f.text, f.x, f.y - rise, f.vip ? 21 : 18, GOLD, 'center', 'bold');
       ctx.globalAlpha = 1;
+      // A paid coin flies from the counter to the money counter (top-left),
+      // so a sale reads as money arriving, not just text over a stall.
+      if (f.text.startsWith('+')) {
+        const p = Math.min(1, f.t / 1.1);
+        const cx = f.x + (34 - f.x) * p;
+        const cy = (f.y - 12) + (27 - (f.y - 12)) * p - Math.sin(p * Math.PI) * 18;
+        ctx.fillStyle = GOLD;
+        ctx.beginPath();
+        ctx.arc(cx, cy, f.vip ? 10 : 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(16,12,34,0.6)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        text('$', cx, cy + 4, 11, '#241d4d', 'center', 'bold');
+      }
     }
   }
 
@@ -620,7 +672,15 @@ export function createRenderer(canvas) {
     const ev = EVENTS[state.event];
     const wx = WEATHERS[state.weather ?? 'clear'];
     const season = seasonOf(state);
-    text(`${season.name} · ${wx.name} · ${ev.name} — ${ev.blurb}`, BANNER.x + 16, BANNER.y + 21, 15, INK, 'left', 'bold');
+    const edict = edictOf(state);
+    const contract = contractOf(state);
+    // With the rival badge at the banner's right end, the event blurb gives
+    // way and the edict shortens, so the edict and contract names never clip.
+    const tight = Boolean(state.rival && (edict.id || contract.id));
+    const edictNote = edict.id ? ` · Edict: ${tight ? edict.short : edict.name}` : '';
+    const contractNote = contract.id ? ` · Contract: ${contract.short}` : '';
+    const blurb = (state.rival && edict.id) || contract.id ? '' : ` — ${ev.blurb}`;
+    text(`${season.name} · ${wx.name} · ${ev.name}${blurb}${edictNote}${contractNote}`, BANNER.x + 16, BANNER.y + 21, 15, INK, 'left', 'bold');
     const fc = tomorrowForecast(state);
     const turn = fc.seasonTurnsTomorrow ? ` · ${fc.tomorrowSeasonName} tomorrow!` : '';
     const evShort = fc.event === 'none' ? 'calm' : fc.eventName;
@@ -679,6 +739,16 @@ export function createRenderer(canvas) {
     if (spec.kind === 'sell') {
       text(`Price $${b.price}   Stock ${b.stock}/${capacityOf(state, b)}`, PANEL.x + 16, y, 16, INK);
       y += 22;
+      const guide = priceGuide(state, b, ui.selected);
+      const fairLabel = `Fair price ~$${Math.round(guide.fair)} tonight`;
+      if (guide.verdict === 'over') {
+        text(`${fairLabel} — over, guests balk`, PANEL.x + 16, y, 14, BAD, 'left', 'bold');
+      } else if (guide.verdict === 'under') {
+        text(`${fairLabel} — room to raise`, PANEL.x + 16, y, 14, GOOD, 'left', 'bold');
+      } else {
+        text(`${fairLabel} — priced fair`, PANEL.x + 16, y, 14, GOLD, 'left', 'bold');
+      }
+      y += 22;
       const role = STAFF_ROLES[b.staffRole];
       text(`Queue ${b.queue.length}   ${role ? `${role.name} — ${role.blurb}` : 'Unstaffed'}`, PANEL.x + 16, y, 15, DIM);
       y += 22;
@@ -722,6 +792,11 @@ export function createRenderer(canvas) {
     if (state.staff.length === 0) {
       text('No staff yet — hire below.', PANEL.x + 16, y + 34, 15, DIM);
     }
+    const rowsEnd = PANEL.y + 152 + state.staff.length * 76;
+    if (rowsEnd + 52 < PANEL.y + PANEL.h - 52) {
+      text('Tonight\'s guests', PANEL.x + 16, rowsEnd + 14, 13, DIM, 'left', 'bold');
+      drawKindLegend(PANEL.x + 16, rowsEnd + 30, 2, false);
+    }
     void ui;
   }
 
@@ -737,6 +812,11 @@ export function createRenderer(canvas) {
       ['Served / lost', `${state.today.served} / ${state.today.lost}`],
       ['Cash', `$${state.money.toLocaleString('en-US')}`],
       ['Net worth', `$${netWorth(state).toLocaleString('en-US')}`],
+      ['Medals', `${medalSummary(state).count}/${medalSummary(state).total}`],
+      ['Edict tonight', edictOf(state).id ? edictOf(state).name : 'none (E to pick)'],
+      ['Edict offers', edictSummary(state).offersLine],
+      ['Contract', contractSummary(state).line],
+      ['Bank loan', loanSummary(state).line],
     ];
     if (state.critic?.lastStars > 0) {
       rows.push(['Critic last review',
@@ -763,42 +843,77 @@ export function createRenderer(canvas) {
     const fc = tomorrowForecast(state);
     rows.push(['Tomorrow', `${fc.band} ${fc.weatherName} ${fc.eventName}`]);
     rows.push(['Trend tomorrow', fc.trendName]);
+    const outlook = outlookForecast(state);
+    if (outlook.length > 1) {
+      rows.push([`Outlook D${outlook[0].day}–${outlook[outlook.length - 1].day}`, outlook.map((o) => o.band).join('·')]);
+    }
     if (fc.rival) rows.push(['Rival tomorrow', `${fc.rivalTypeName} $${fc.rivalPrice}`]);
     if (fc.criticTomorrow) rows.push(['Critic tomorrow', '21:20']);
     for (const [k, v] of rows) {
       text(k, PANEL.x + 16, y, 15, DIM);
       text(v, PANEL.x + PANEL.w - 16, y, 15, INK, 'right', 'bold');
-      y += 19;
+      y += 15;
     }
-    y += 8;
+    y += 6;
     text('Past days', PANEL.x + 16, y, 16, INK, 'left', 'bold');
-    y += 22;
+    y += 20;
     for (const l of state.ledger.slice(-5)) {
       const stars = l.stars ?? dayStars({
         net: l.net, served: l.served, lost: l.lost, avoidableTotal: l.avoidable?.total ?? 0,
       });
       text(`Day ${l.day} ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}`, PANEL.x + 16, y, 14, DIM);
       text(`${l.net >= 0 ? '+' : ''}$${l.net}`, PANEL.x + PANEL.w - 16, y, 14, l.net >= 0 ? GOOD : BAD, 'right', 'bold');
-      y += 19;
+      y += 18;
     }
     if (state.ledger.length === 0) text('No settled days yet.', PANEL.x + 16, y, 14, DIM);
   }
 
+  // The four guest kinds named in their own colours (mini figures mirroring
+  // drawCustomers), so tonight's crowd reads in the lane at a glance: who
+  // buys two, who pays more, who waits the longest.
+  const KIND_TRAITS = { regular: '', family: ' · buys 2', tourist: ' · pays more', student: ' · waits longest' };
+  function drawKindLegend(cx, y, perRow, centred) {
+    const items = GUEST_KIND_IDS.map((id) => ({ k: GUEST_KINDS[id], label: GUEST_KINDS[id].name + KIND_TRAITS[id] }));
+    ctx.font = '12px system-ui, sans-serif';
+    const wOf = (it) => 24 + ctx.measureText(it.label).width;
+    for (let r = 0; r * perRow < items.length; r += 1) {
+      const row = items.slice(r * perRow, (r + 1) * perRow);
+      const rowW = row.reduce((sum, it) => sum + wOf(it), 0) + 16 * (row.length - 1);
+      let x = centred ? cx - rowW / 2 : cx;
+      for (const it of row) {
+        const gy = y + r * 22;
+        ctx.fillStyle = '#e8e3d5';
+        ctx.beginPath(); ctx.arc(x + 8, gy, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = it.k.hat;
+        ctx.beginPath(); ctx.arc(x + 8, gy + 1, 7, 0, Math.PI); ctx.fill();
+        ctx.beginPath(); ctx.arc(x + 8, gy - 2, 8, Math.PI, 0); ctx.fill();
+        ctx.fillRect(x - 2, gy - 3, 20, 3);
+        text(it.label, x + 24, gy + 4, 12, DIM);
+        x += wOf(it) + 16;
+      }
+    }
+  }
+
   function drawTitle(state) {
+    // Dim the plot side only: the card sits over the lane while the side
+    // panel stays crisp beside it, so the title screen shows the market's
+    // own controls (building panel, price guide, upgrade) behind the name.
     ctx.fillStyle = 'rgba(16, 12, 34, 0.55)';
-    ctx.fillRect(0, 0, VIEW.width, VIEW.height);
+    ctx.fillRect(0, 0, PANEL.x, VIEW.height);
     const w = 760;
     const h = 330;
-    const x = (VIEW.width - w) / 2;
+    const x = PLOT_AREA.x + (PLOT_AREA.w - w) / 2;
+    const cx = x + w / 2;
     const y = 150;
     roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.95)', GOLD);
-    text('SENJA MARKET TYCOON', VIEW.width / 2, y + 78, 52, GOLD, 'center', 'bold');
-    text('Build a twilight night market, stall by stall.', VIEW.width / 2, y + 116, 20, INK, 'center');
-    text('10 stalls · 3 upgrades · 5 events · 4 weathers · 3 seasons · synergy · rival cart', VIEW.width / 2, y + 158, 17, DIM, 'center');
-    text('6 staff · 3 roles · 4 guest kinds · critic · forecast · P&L · tips & stars', VIEW.width / 2, y + 182, 17, DIM, 'center');
-    text(`Goal: net worth $${GOAL_NET_WORTH.toLocaleString('en-US')} by Day ${GOAL_DAY} — go broke and the lane closes.`, VIEW.width / 2, y + 222, 16, INK, 'center');
-    text('Mouse: click slots and panels. Keys: 1-9,0 build · arrows move · Space pause · F speed', VIEW.width / 2, y + 250, 14, DIM, 'center');
-    text('Click or press Space to open the market', VIEW.width / 2, y + 296, 19, GOLD, 'center', 'bold');
+    text('SENJA MARKET TYCOON', cx, y + 78, 52, GOLD, 'center', 'bold');
+    text('Build a twilight night market, stall by stall.', cx, y + 116, 20, INK, 'center');
+    text('10 stalls · 4 upgrade tiers · 5 events · 4 weathers · 3 seasons · synergy · rival cart', cx, y + 158, 17, DIM, 'center');
+    text('6 staff · 3 roles · 4 kinds · critic · 5-night forecast · P&L · tips & stars · medals · 6 edicts · 3 contracts · bank loan', cx, y + 182, 14, DIM, 'center');
+    drawKindLegend(cx, y + 198, 4, true);
+    text(`Goal: net worth $${GOAL_NET_WORTH.toLocaleString('en-US')} by Day ${GOAL_DAY} — go broke and the lane closes.`, cx, y + 230, 16, INK, 'center');
+    text('Mouse: click slots and panels. Keys: 1-9,0 build · arrows · Space pause · F speed · M sound · E edict · C contract · L loan', cx, y + 256, 13, DIM, 'center');
+    text('Click or press Space to open the market', cx, y + 296, 19, GOLD, 'center', 'bold');
     void state;
   }
 
@@ -808,9 +923,9 @@ export function createRenderer(canvas) {
     const l = state.lastLedger;
     if (!l) return;
     const w = 600;
-    const h = 630;
+    const h = 702;
     const x = (VIEW.width - w) / 2;
-    const y = 45;
+    const y = 9;
     roundRect(x, y, w, h, 18, 'rgba(24, 18, 46, 0.97)', GOLD);
     text(`Day ${l.day} — Profit Ledger`, VIEW.width / 2, y + 52, 30, GOLD, 'center', 'bold');
     const rows = [
@@ -831,7 +946,7 @@ export function createRenderer(canvas) {
     for (const [k, v] of rows) {
       text(k, x + 48, ry, 18, DIM);
       text(v, x + w - 48, ry, 18, INK, 'right', 'bold');
-      ry += 24;
+      ry += 22;
     }
     ctx.strokeStyle = DIM;
     ctx.beginPath();
@@ -845,10 +960,17 @@ export function createRenderer(canvas) {
       net: l.net, served: l.served, lost: l.lost, avoidableTotal: l.avoidable?.total ?? 0,
     });
     text(`Day rating ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)} ${stars}/5`, VIEW.width / 2, ry, 20, GOLD, 'center', 'bold');
-    ry += 24;
+    ry += 19;
     if (l.best) {
       text(`Best stall: ${l.best.name} +$${l.best.revenue.toLocaleString('en-US')} (${l.best.served} served)`, VIEW.width / 2, ry, 19, GOLD, 'center', 'bold');
-      ry += 24;
+      ry += 19;
+    }
+    if (l.worst && l.worst.name !== l.best?.name) {
+      const worstLine = l.worst.served > 0
+        ? `Worst stall: ${l.worst.name} +$${l.worst.revenue.toLocaleString('en-US')} (${l.worst.served} served) — reprice, staff or pair it`
+        : `Worst stall: ${l.worst.name} sold nothing — reprice, staff or pair it`;
+      text(worstLine, VIEW.width / 2, ry, 17, l.worst.margin < 0 ? BAD : INK, 'center', 'bold');
+      ry += 19;
     }
     if (l.avoidable) {
       if (l.avoidable.total > 0) {
@@ -856,15 +978,15 @@ export function createRenderer(canvas) {
       } else {
         text('Avoidable loss $0 — clean night, nothing wasted', VIEW.width / 2, ry, 18, GOOD, 'center', 'bold');
       }
-      ry += 24;
+      ry += 19;
     }
     if (l.kinds) {
       text(`Crowd: ${crowdMix(l.kinds)}`, VIEW.width / 2, ry, 17, INK, 'center');
-      ry += 24;
+      ry += 19;
     }
     if (l.synergies) {
       text(`Synergy pairs: ${l.synergies.count} active (+10% each)`, VIEW.width / 2, ry, 17, GOLD, 'center', 'bold');
-      ry += 24;
+      ry += 19;
     }
     if (l.rival) {
       if (l.rival.lostGuests > 0) {
@@ -872,12 +994,43 @@ export function createRenderer(canvas) {
       } else {
         text(`Rival ${l.rival.typeName} $${l.rival.price} — beaten, nobody defected`, VIEW.width / 2, ry, 17, GOOD, 'center', 'bold');
       }
-      ry += 24;
+      ry += 19;
     }
+    const medals = medalSummary(state);
+    if (l.medals?.fresh?.length) {
+      text(`Medals ${medals.count}/${medals.total} · New: ${l.medals.fresh.join(', ')}`, VIEW.width / 2, ry, 17, GOLD, 'center', 'bold');
+    } else if (medals.next) {
+      text(`Medals ${medals.count}/${medals.total} · Next: ${medals.next.name}`, VIEW.width / 2, ry, 17, GOLD, 'center', 'bold');
+    } else {
+      text(`Medals ${medals.count}/${medals.total} — every medal earned`, VIEW.width / 2, ry, 17, GOLD, 'center', 'bold');
+    }
+    ry += 19;
+    if (l.edict) {
+      text(`Edict: ${l.edict.name} (${l.edict.blurb})`, VIEW.width / 2, ry, 17, GOLD, 'center', 'bold');
+    } else {
+      text('Edict: none tonight', VIEW.width / 2, ry, 17, DIM, 'center');
+    }
+    ry += 19;
+    if (l.contract) {
+      text(`Contract: ${l.contract.name} (${l.contract.blurb})`, VIEW.width / 2, ry, 17, GOLD, 'center', 'bold');
+    } else {
+      text('Contract: none this season', VIEW.width / 2, ry, 17, DIM, 'center');
+    }
+    ry += 19;
+    if (l.loan) {
+      text(`Bank loan $${l.loan.toLocaleString('en-US')} out · interest -$${(l.loanInterest ?? 0).toLocaleString('en-US')} tonight (L to repay)`, VIEW.width / 2, ry, 17, GOLD, 'center', 'bold');
+    } else {
+      text('Bank loan: none (L to borrow $400)', VIEW.width / 2, ry, 17, DIM, 'center');
+    }
+    ry += 19;
     text(`${l.seasonName ?? seasonOf(state).name} · Cash $${state.money.toLocaleString('en-US')} · Worth $${netWorth(state).toLocaleString('en-US')} / $${GOAL_NET_WORTH.toLocaleString('en-US')}`, VIEW.width / 2, ry, 17, DIM, 'center');
     const fc = tomorrowForecast(state);
     text(`Tomorrow: ${fc.band} — ${fc.weatherName} · ${fc.eventName}`, VIEW.width / 2, ry + 28, 18, GOLD, 'center', 'bold');
     text(`trend ${fc.trendName}${fc.rival ? ` · Rival ${fc.rivalTypeName} $${fc.rivalPrice}` : ''}${fc.criticTomorrow ? ' · Critic night 21:20' : ''}${fc.seasonTurnsTomorrow ? ` · ${fc.tomorrowSeasonName} tomorrow!` : ''} — plan stock, prices, staff`, VIEW.width / 2, ry + 52, 16, INK, 'center');
+    const outlook = outlookForecast(state);
+    if (outlook.length > 1) {
+      text(`${outlook.length}-night outlook D${outlook[0].day}–D${outlook[outlook.length - 1].day}: ${outlook.map((o) => o.band).join(' · ')}`, VIEW.width / 2, ry + 76, 15, DIM, 'center');
+    }
     text('Click or press Space for the next day', VIEW.width / 2, y + h - 34, 18, GOLD, 'center', 'bold');
   }
 
@@ -893,6 +1046,7 @@ export function createRenderer(canvas) {
     text(ui.overText ?? '', VIEW.width / 2, y + 120, 18, INK, 'center');
     text(`Days traded ${state.ledger.length} · Guests served ${state.totals.served} · Revenue $${state.totals.revenue.toLocaleString('en-US')}`, VIEW.width / 2, y + 162, 16, DIM, 'center');
     text(`Final net worth $${netWorth(state).toLocaleString('en-US')}`, VIEW.width / 2, y + 190, 18, INK, 'center', 'bold');
+    text(`Medals earned ${medalSummary(state).count}/${medalSummary(state).total}`, VIEW.width / 2, y + 216, 16, DIM, 'center');
     text('Click or press Space to play again', VIEW.width / 2, y + 248, 18, GOLD, 'center', 'bold');
   }
 
@@ -927,9 +1081,11 @@ export function createRenderer(canvas) {
   return { draw };
 }
 
-/** The three HUD buttons (pause, speed, end day). */
+/** The four HUD buttons (sound, pause, speed, end day). */
 export function hudButtons(ui) {
+  const soundOn = ui.sound !== false;
   return [
+    { id: 'sound', x: 926, y: 10, w: 78, h: 36, label: soundOn ? 'Sound On' : 'Sound Off', active: soundOn },
     { id: 'pause', x: 1010, y: 10, w: 78, h: 36, label: 'Pause', active: false },
     { id: 'speed', x: 1096, y: 10, w: 78, h: 36, label: `Speed ${ui.speed ?? 1}x`, active: (ui.speed ?? 1) > 1 },
     { id: 'endday', x: 1182, y: 10, w: 84, h: 36, label: 'End Day', active: false },
@@ -965,7 +1121,7 @@ export function panelButtons(state, ui) {
   } else if (ui.panel === 'building' && ui.selected >= 0 && state.slots[ui.selected]) {
     const b = state.slots[ui.selected];
     const spec = BUILDINGS[b.type];
-    let y = PANEL.y + 270;
+    let y = PANEL.y + 294;
     if (spec.kind === 'sell') {
       buttons.push({ id: 'price-', kind: 'btn', x: PANEL.x + 12, y, w: 110, h: 36, label: 'Price −$1' });
       buttons.push({ id: 'price+', kind: 'btn', x: PANEL.x + 130, y, w: 110, h: 36, label: 'Price +$1' });

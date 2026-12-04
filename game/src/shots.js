@@ -5,23 +5,26 @@
 import { STEP } from './config.js';
 import { SCREEN_PLAY, SCREEN_PROFIT, SCREEN_TITLE } from './render.js';
 import {
-  EVENT_DAY_END, adjustPrice, assign, build, hire, nextDay, restock, stepWorld,
-  upgrade,
+  EVENT_DAY_END, adjustPrice, assign, build, hire, nextDay, restock, setContract,
+  setEdict, stepWorld, toggleLoan, upgrade,
 } from './world.js';
 
 /** Build the showcase market: every building type, staffed and stocked. */
 function buildShowcase(state) {
-  state.money += 2600; // staged scene: a market a few good days in
+  state.money += 2726; // staged scene: a market a few good days in (incl. the Lv3 refit below)
+  toggleLoan(state); // the showcase market borrowed early to build; interest shows nightly
   const plan = [
     [0, 'snack'], [1, 'noodle'], [2, 'drink'], [3, 'dessert'], [4, 'lantern'],
     [5, 'seating'], [6, 'grill'], [7, 'drink'], [8, 'coffee'], [9, 'shed'],
     [11, 'dessert'], [12, 'fruit'], [13, 'seating'],
   ];
   for (const [index, type] of plan) build(state, index, type);
-  // A market a few good days in has spent on itself: the noodle kitchen is
-  // fully upgraded, the drink cart one level up, and desserts repriced.
+  // A market a few good days in has spent on itself: the noodle kitchen and
+  // the drink cart are three tiers up (their panels still offer the Lv4
+  // refit), and desserts repriced.
   upgrade(state, 1);
   upgrade(state, 1);
+  upgrade(state, 2);
   upgrade(state, 2);
   adjustPrice(state, 3, 2);
   for (let i = 0; i < 4; i += 1) hire(state);
@@ -49,15 +52,17 @@ function runDay(world) {
 }
 
 /**
- * Run a critic night until the reviewer has walked into the lane and a coin is in
- * the air, so the frame shows the critic mid-review with sales landing around them.
+ * Run a critic night until the reviewer has walked into the lane and a fresh
+ * coin is in the air, so the frame shows the critic mid-review with a sale
+ * landing around them (a stale floater would have faded to invisibility).
  */
 function runToCritic(world) {
   const { state } = world;
   for (let i = 0; i < 60 * 120; i += 1) {
     stepWorld(world, STEP);
     const critic = state.customers.find((g) => g.critic);
-    if (critic && critic.y < 600 && state.floaters.length >= 1) break;
+    const freshCoin = state.floaters.some((f) => f.t < 0.5 && f.text.startsWith('+'));
+    if (critic && critic.y < 600 && freshCoin) break;
     if (!state.dayOpen) break;
   }
 }
@@ -72,33 +77,56 @@ export function stageShot(name, world) {
   if (name === 'plot') {
     // Day 3 is a critic night, staged in the rain: the build menu (all 10 types
     // with costs) beside a live lane with the reviewer in it, coins landing and
-    // rain streaking over the stalls.
+    // rain streaking over the stalls. The Lantern Season runs on Fresh Supply,
+    // named in the banner beside tonight's edict.
+    setContract(state, 'fresh-supply');
     runDay(world);
     nextDay(state, world.rng);
     runDay(world);
     nextDay(state, world.rng);
     state.weather = 'rain'; // staged sky, like the staged starting cash
+    // Tonight's edict answers the rain: Dry-Tables Drive (on offer Day 3)
+    // doubles the dry-seating patience bonus, named in the banner.
+    setEdict(state, 'dry-tables');
     // Staged rival, like the staged sky: the cart undercuts the trend dish by
     // $2 so the frame shows the pressure (and any defectors) beside the critic.
     const trendPrices = state.slots.filter((s) => s && s.type === state.trend).map((s) => s.price);
     state.rival = { type: state.trend, price: Math.max(1, Math.min(...trendPrices) - 2) };
     runToCritic(world);
-    return { screen: SCREEN_PLAY, ui: { selected: 10, panel: 'build', cursor: 10, message: '', speed: 1 } };
+    return { screen: SCREEN_PLAY, ui: { selected: 10, panel: 'build', cursor: 10, message: '', speed: 1, sound: true } };
   }
   if (name === 'staff') {
+    // Day 1 under the Lantern Bonus edict (on offer today) and the season's
+    // Fresh Supply contract, both named in the banner.
+    setEdict(state, 'lantern-bonus');
+    setContract(state, 'fresh-supply');
     runFor(world, 30);
-    return { screen: SCREEN_PLAY, ui: { selected: 1, panel: 'staff', cursor: 1, message: '', speed: 1 } };
+    return { screen: SCREEN_PLAY, ui: { selected: 1, panel: 'staff', cursor: 1, message: '', speed: 1, sound: true } };
   }
   if (name === 'profit') {
     // Day 1 builds the showcase; the ledger shown is day 12's — a critic night
     // in the Monsoon Season, so the profit page carries a different season
-    // (and sky) from the Lantern-Season cover and plot frames.
+    // (and sky) from the Lantern-Season cover and plot frames. The Lantern
+    // Season runs on Fresh Supply; the Monsoon re-signs Bulk Supply (cheap
+    // stock behind the shed), named on the profit page.
+    setContract(state, 'fresh-supply');
     for (let d = 0; d < 12; d += 1) {
+      if (d === 10) setContract(state, 'bulk-supply'); // Day 11: Monsoon season, new deal
+      if (d === 11) setEdict(state, 'hawker-licence'); // Day 12 offer: hawkers pull harder
       runDay(world);
       if (d < 11) nextDay(state, world.rng);
     }
-    return { screen: SCREEN_PROFIT, ui: { selected: -1, panel: 'ledger', cursor: 0, message: '', speed: 1 } };
+    return { screen: SCREEN_PROFIT, ui: { selected: -1, panel: 'ledger', cursor: 0, message: '', speed: 1, sound: true } };
   }
-  runFor(world, 38);
-  return { screen: SCREEN_TITLE, ui: { selected: -1, panel: 'build', cursor: 0, message: '', speed: 1 } };
+  // Cover: Day 1 under the Lantern Bonus edict (on offer today) and the
+  // season's Fresh Supply contract, both named in the banner. The Drink Cart
+  // (Lv 3, paired both sides) is selected so its
+  // building panel — price, fair-price guide, stock, queue, today's takings,
+  // synergy, Price ± / Restock / Upgrade controls — stands crisp beside the
+  // title card: the price/upgrade interaction in the first frame. Run 41 s
+  // so two paid coins are in flight to the money counter above the card.
+  setEdict(state, 'lantern-bonus');
+  setContract(state, 'fresh-supply');
+  runFor(world, 41);
+  return { screen: SCREEN_TITLE, ui: { selected: 2, panel: 'building', cursor: 2, message: '', speed: 1, sound: true } };
 }

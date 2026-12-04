@@ -6,8 +6,9 @@
 // ?seed=N fixes the market's randomness. ?shot=cover|plot|staff|profit (with
 // &seed=N) stages that scene instead of running the loop, paints it twice and sets
 // window.__shotReady for a screenshot.
+import { createAudio } from './audio.js';
 import { BUILDINGS, BUILDING_IDS, GOAL_DAY, GOAL_NET_WORTH, PLOT, STEP } from './config.js';
-import { outcome } from './economy.js';
+import { contractOf, edictOf, outcome } from './economy.js';
 import { createInput, inside } from './input.js';
 import { slotAt } from './layout.js';
 import { createRandom } from './random.js';
@@ -17,8 +18,8 @@ import {
 } from './render.js';
 import { stageShot } from './shots.js';
 import {
-  EVENT_DAY_END, adjustPrice, assign, build, closeDay, createWorld, demolish,
-  fire, hire, nextDay, restock, stepWorld, upgrade,
+  EVENT_DAY_END, adjustPrice, assign, build, closeDay, createWorld, cycleContract,
+  cycleEdict, demolish, fire, hire, nextDay, restock, stepWorld, toggleLoan, upgrade,
 } from './world.js';
 
 const MAX_FRAME = 0.25;
@@ -52,11 +53,18 @@ function runShot(name) {
 
 function runGame() {
   const input = createInput(canvas);
+  const audio = createAudio();
   let screen = SCREEN_TITLE;
-  const ui = { selected: -1, panel: 'build', cursor: 0, message: '', speed: 1, overTitle: '', overText: '' };
+  const ui = { selected: -1, panel: 'build', cursor: 0, message: '', speed: 1, sound: true, overTitle: '', overText: '' };
   let messageT = 0;
   let accumulator = 0;
   let last = performance.now();
+  // Sound hooks watch the simulation's own counters: a served guest chimes
+  // the coin, a fresh critic review stings, a defection to the rival blips.
+  let heardDay = 0;
+  let heardServed = 0;
+  let heardCriticStars = 0;
+  let heardRivalLost = 0;
 
   function say(message) {
     ui.message = message;
@@ -99,6 +107,10 @@ function runGame() {
     ui.selected = -1;
     ui.panel = 'build';
     ui.cursor = 0;
+    heardDay = 0;
+    heardServed = 0;
+    heardCriticStars = 0;
+    heardRivalLost = 0;
     screen = SCREEN_TITLE;
     announce('Senja Market Tycoon. Click or press Space to open the market.');
   }
@@ -124,16 +136,23 @@ function runGame() {
 
   function applyButton(id) {
     const state = world.state;
-    if (id === 'pause') {
+    audio.unlock();
+    if (id === 'sound') {
+      ui.sound = audio.toggle();
+      say(ui.sound ? 'Sound on.' : 'Sound off.');
+      if (ui.sound) audio.buttonTick();
+    } else if (id === 'pause') {
       screen = SCREEN_PAUSED;
       announce('Paused.');
     } else if (id === 'speed') {
       ui.speed = ui.speed >= 3 ? 1 : ui.speed + 1;
       say(`Speed ${ui.speed}x`);
+      audio.buttonTick();
     } else if (id === 'endday') {
       closeDay(state);
       screen = SCREEN_PROFIT;
       announce('Day settled. Profit ledger open.');
+      audio.dayEndJingle();
     } else if (id === 'tab:context') {
       ui.panel = ui.selected >= 0 && state.slots[ui.selected] ? 'building' : 'build';
     } else if (id === 'tab:staff') {
@@ -145,23 +164,31 @@ function runGame() {
       if (ui.selected >= 0 && build(state, ui.selected, type)) {
         ui.panel = 'building';
         say(`Built ${BUILDINGS[type].name} −$${BUILDINGS[type].cost}`);
+        audio.buildThock();
       } else say('Not enough money.');
     } else if (id === 'price-' || id === 'price+') {
       adjustPrice(state, ui.selected, id === 'price+' ? 1 : -1);
+      audio.buttonTick();
     } else if (id === 'restock') {
       say(restock(state, ui.selected) ? 'Restocked +10.' : 'Cannot restock (full or broke).');
+      audio.buttonTick();
     } else if (id === 'autorestock') {
       const b = state.slots[ui.selected];
       if (b) b.autoRestock = !b.autoRestock;
+      audio.buttonTick();
     } else if (id === 'upgrade') {
-      say(upgrade(state, ui.selected) ? 'Upgraded!' : 'Cannot upgrade.');
+      const done = upgrade(state, ui.selected);
+      say(done ? 'Upgraded!' : 'Cannot upgrade.');
+      if (done) audio.upgradeChime();
     } else if (id === 'demolish') {
       if (demolish(state, ui.selected)) {
         ui.panel = 'build';
         say('Demolished (40% refund).');
+        audio.buildThock();
       }
     } else if (id === 'hire') {
       say(hire(state) ? 'Staff hired.' : 'Staff roster is full.');
+      audio.buttonTick();
     } else if (id.startsWith('assign:')) {
       cycleAssign(Number(id.slice('assign:'.length)));
     } else if (id.startsWith('fire:')) {
@@ -171,6 +198,7 @@ function runGame() {
   }
 
   function handleClick(x, y) {
+    audio.unlock();
     if (screen === SCREEN_TITLE) {
       startMarket();
       return;
@@ -205,6 +233,7 @@ function runGame() {
   }
 
   function handleKey(key) {
+    audio.unlock();
     if (screen === SCREEN_TITLE && (key === ' ' || key === 'Enter')) {
       startMarket();
       return;
@@ -229,6 +258,8 @@ function runGame() {
       announce('Paused.');
     } else if (key === 'f' || key === 'F') {
       applyButton('speed');
+    } else if (key === 'm' || key === 'M') {
+      applyButton('sound');
     } else if (key === 'Escape') {
       ui.selected = -1;
       ui.panel = 'build';
@@ -243,11 +274,25 @@ function runGame() {
       if (!state.slots[target] && build(state, target, type)) {
         selectSlot(target);
         say(`Built ${BUILDINGS[type].name} −$${BUILDINGS[type].cost}`);
+        audio.buildThock();
       } else if (state.slots[target]) selectSlot(target);
       else say('Not enough money.');
     } else if (key === '+' || key === '=') adjustPrice(state, ui.selected, 1);
     else if (key === '-' || key === '_') adjustPrice(state, ui.selected, -1);
-    else if (key === 'r' || key === 'R') applyButton('restock');
+    else if (key === 'e' || key === 'E') {
+      cycleEdict(state);
+      const edict = edictOf(state);
+      say(edict.id ? `Edict: ${edict.name} — ${edict.blurb}` : 'Edict: none tonight.');
+    } else if (key === 'c' || key === 'C') {
+      cycleContract(state);
+      const contract = contractOf(state);
+      say(contract.id ? `Contract: ${contract.name} — ${contract.blurb}` : 'Contract: none this season.');
+    } else if (key === 'l' || key === 'L') {
+      const loanResult = toggleLoan(state);
+      say(loanResult === 'borrowed' ? 'Bank loan: $400 borrowed — $6 interest every night.'
+        : loanResult === 'repaid' ? 'Bank loan repaid in full.'
+          : 'Not enough cash to repay the loan yet.');
+    } else if (key === 'r' || key === 'R') applyButton('restock');
     else if (key === 'u' || key === 'U') applyButton('upgrade');
     else if (key === 'h' || key === 'H') applyButton('hire');
     else if (key === 'Tab') {
@@ -275,7 +320,27 @@ function runGame() {
         if (flags & EVENT_DAY_END) {
           screen = SCREEN_PROFIT;
           announce('Day settled. Profit ledger open.');
+          audio.dayEndJingle();
         }
+      }
+      const st = world.state;
+      if (st.day !== heardDay) {
+        heardDay = st.day;
+        heardServed = st.today.served;
+        heardRivalLost = st.today.rivalLost ?? 0;
+      }
+      if (st.today.served > heardServed) {
+        heardServed = st.today.served;
+        audio.coinChime();
+      }
+      if ((st.today.rivalLost ?? 0) > heardRivalLost) {
+        heardRivalLost = st.today.rivalLost;
+        audio.rivalBlip();
+      }
+      if (st.critic.stars === 0) heardCriticStars = 0;
+      else if (st.critic.stars !== heardCriticStars) {
+        heardCriticStars = st.critic.stars;
+        audio.criticSting();
       }
     } else {
       accumulator = 0;

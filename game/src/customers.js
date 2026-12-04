@@ -10,14 +10,14 @@
 // rival cart's dish may defect to its undercut instead of queueing — priced
 // into the avoidable-loss audit, so a fairer price wins them back.
 import {
-  BASE_PATIENCE, BUILDINGS, GUEST_KIND_IDS, GUEST_KINDS, HAWKER_PULL,
+  BASE_PATIENCE, BUILDINGS, GUEST_KIND_IDS, GUEST_KINDS,
   HOST_HAPPINESS_BONUS, HOST_PATIENCE_BONUS, LEVEL_SPEED, RAIN_PATIENCE_FACTOR,
   RAIN_SEATING_BONUS, SEATING_PATIENCE_BONUS, STAFF_HELP_SPEED, STAFF_SPEED,
   SYNERGY_PULL, TREND_TYPES,
 } from './config.js';
 import {
-  criticStars, rivalDefectChance, rivalLossValue, seatingBeside, synergyPairsAt,
-  tipFor, willingnessFor,
+  criticStars, edictOf, rivalDefectChance, rivalLossValue, seatingBeside,
+  synergyPairsAt, tipFor, willingnessFor,
 } from './economy.js';
 import { GATE, QUEUE_MAX, RIVAL_SPOT, counterSpot, queueSpot } from './layout.js';
 
@@ -84,6 +84,7 @@ export function serviceTime(state, building) {
   let t = spec.service * LEVEL_SPEED[building.level - 1];
   if (building.staffRole === 'cook') t *= STAFF_SPEED;
   else if (building.staffed) t *= STAFF_HELP_SPEED;
+  t *= edictOf(state).service;
   return t;
 }
 
@@ -94,15 +95,17 @@ export function serviceTime(state, building) {
  * longest, tourists the shortest.
  */
 export function patienceFor(state, index, guest) {
+  const edict = edictOf(state);
   let p = BASE_PATIENCE * (0.7 + 0.3 * state.reputation);
   if (state.weather === 'rain') p *= RAIN_PATIENCE_FACTOR;
   if (seatingBeside(state, index)) {
     p += SEATING_PATIENCE_BONUS;
-    if (state.weather === 'rain') p += RAIN_SEATING_BONUS;
+    if (state.weather === 'rain') p += RAIN_SEATING_BONUS * edict.rainSeatFactor;
     if (state.event === 'rain') p += 6;
   }
   const b = state.slots[index];
   if (b && b.staffRole === 'host') p += HOST_PATIENCE_BONUS;
+  p += edict.patience;
   const kind = GUEST_KINDS[guest?.kind];
   return p * (kind ? kind.patience : 1);
 }
@@ -124,7 +127,7 @@ export function chooseStall(state, guest) {
     let score = 0.5;
     if (b.type === guest.taste) score += 0.5;
     if (state.trend === b.type) score += guest.kind === 'tourist' ? 0.55 : 0.35;
-    if (b.staffRole === 'hawker') score += HAWKER_PULL;
+    if (b.staffRole === 'hawker') score += edictOf(state).hawkerPull;
     score += synergyPairsAt(state, i).length * SYNERGY_PULL;
     const fair = willingnessFor(state, b, guest, i);
     const pricePull = Math.max(-0.6, Math.min(0.4, (fair - b.price) / Math.max(1, fair)));
